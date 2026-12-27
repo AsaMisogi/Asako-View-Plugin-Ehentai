@@ -33,22 +33,39 @@ def verify(package, previous=None):
         market = Path(tmp) / 'market.zip'
         build(market, 'Asako-View-Plugin-Ehentai-main/', (*ASSETS, 'pack.py', '.gitignore',
               *(p.relative_to(ROOT).as_posix() for p in sorted((ROOT / 'tests').glob('*')) if p.is_file())))
-        cases = [(package, 'local'), (market, 'market')]
-        if previous:
-            cases.append((package, 'upgrade', previous))
-        # 真正执行安装后的脚本，预约后取消登录，不弹窗、不提交账号。
-        messages = '{"op":"status"}\n{"op":"web_login"}\n{"op":"status"}\n'
-        guest = [{'data': {'ex': False, 'loggedIn': False, 'member': ''}}]
-        for path, mode, *args in cases:
-            result = subprocess.run([runner, path, Path(tmp) / mode, 'handle', mode, *args],
+
+        def run(path, mode, operations, *args, folder=None):
+            messages = ''.join(json.dumps({'op': op}) + '\n' for op in operations)
+            result = subprocess.run([runner, path, Path(tmp) / (folder or mode), 'handle', mode, *args],
                                     cwd=ROOT, input=messages, capture_output=True, encoding='utf8')
             if result.returncode:
                 raise SystemExit(f'{mode} 安装失败：{result.stderr}')
-            match [json.loads(line) for line in result.stdout.splitlines()]:
+            if folder is None:
+                print(mode, result.stderr.strip())
+            return [json.loads(line) for line in result.stdout.splitlines()]
+
+        cases = [(package, 'local'), (market, 'market')]
+        if previous:
+            # 旧版来自本地 ZIP，分别验证原位导入和改用市场来源。
+            cases.extend([(package, 'upgrade', previous), (market, 'market-upgrade', previous)])
+        guest = [{'data': {'ex': False, 'loggedIn': False, 'member': ''}}]
+        member = [{'data': {'ex': False, 'loggedIn': True, 'member': '314'}}]
+        for path, mode, *args in cases:
+            match run(path, mode, ('status', 'web_login', 'status'), *args):
                 case [before, [{'action': 'web_login', 'session': 'forum'}], after] if before == after == guest:
-                    print(mode, result.stderr.strip())
+                    continue
                 case _:
-                    raise SystemExit(f'{mode} 登录校验失败：{result.stdout}')
+                    raise SystemExit(f'{mode} 取消登录后会话校验失败')
+
+        # 仅在隔离目录内提交合成会话；重启测试宿主验证安装包能恢复并清除会话。
+        match run(package, 'commit-login', ('web_login', 'status'), folder='session'):
+            case [[{'action': 'web_login', 'session': 'forum'}], status] if status == member:
+                pass
+            case _:
+                raise SystemExit('安装包未保存合成登录会话')
+        if run(package, 'local', ('status', 'logout', 'status'), folder='session') != [member, guest, guest]:
+            raise SystemExit('安装包未恢复或清除合成登录会话')
+        print('session save/restore/logout OK')
 
 
 if __name__ == '__main__':
@@ -65,7 +82,13 @@ if __name__ == '__main__':
         args.upgrade_from = args.upgrade_from.resolve(strict=True)
         if args.upgrade_from == package.resolve() or not args.upgrade_from.is_file():
             parser.error('请指定另一个已发布的旧版 ZIP')
-    build(package)
-    if args.check or args.upgrade_from:
-        verify(package, args.upgrade_from)
+    # 只在打包、校验全部成功后发布，失败时不覆盖已有 ZIP。
+    work = ROOT / '.work'
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        candidate = Path(tmp) / name
+        build(candidate)
+        if args.check or args.upgrade_from:
+            verify(candidate, args.upgrade_from)
+        candidate.replace(package)
     print(package.name, package.stat().st_size, 'bytes')

@@ -1069,6 +1069,27 @@ function read(item, start = 1) {
     },
   });
 }
+// 1.5 起 SDK 提供 readAsset 方法和图集归属协议。图集本身不要求 SharedBuffer；
+// 1.4 的动态动作则会拒绝多余的 gallery_id。
+const ownedGalleries = typeof window.asako?.readAsset === 'function';
+const nativeGalleries = new Map();
+function rememberNative(item, n) {
+  if (!prefs.history) return;
+  remember(item, n);
+  page.dispatchEvent(new CustomEvent('native-page', { detail: { key: keyOf(item), n } }));
+}
+window.chrome?.webview?.addEventListener('message', ({ data: m }) => {
+  if (m?.type !== 'gallery_progress' && m?.type !== 'gallery_closed') return;
+  // 宿主会通知同一扩展的多个视图。只认本标签成功打开的图集，分段页码从 1 换回全书。
+  const g = nativeGalleries.get(m.galleryId);
+  if (!g || m.count !== g.count || !Number.isInteger(m.page) || m.page < 1 || m.page > g.count) return;
+  if (m.type === 'gallery_closed') nativeGalleries.delete(m.galleryId);
+  const n = g.start + m.page - 1;
+  // 旧标签在原位关闭时，不覆盖另一个标签或内置阅读器写入的新进度。
+  if (g.page === n) return;
+  g.page = n;
+  rememberNative(g.item, n);
+});
 function native(book, page) {
   const b = book.item;
   const offline = record(b).job?.done === b.pages;
@@ -1083,7 +1104,9 @@ function native(book, page) {
   if (dynamic) spans.all = '整本 · 按需加载';
   const span = select(spans, dynamic ? 'all' : prefs.nativeSize);
   const hint = dynamic
-    ? '整本模式翻到哪页才加载哪页。分段打开可优先使用已缓存的图片。'
+    ? ownedGalleries
+      ? '翻页时优先读取本地缓存，缺页才联网。'
+      : '整本模式翻到哪页才加载哪页。分段打开可优先使用已缓存的图片。'
     : (isManual() ? '临时 Cookie 只在本标签有效。' : book.id.original ? '已开启优先原图。' : '') +
       '在线每次最多打开 10 页，下载完成后可打开整本。';
   const content = h(
@@ -1104,10 +1127,14 @@ function native(book, page) {
         const busy = spin('正在准备图集…');
         content.append(busy);
         try {
-          const result = await book.native(n, signal, span.value);
+          const id = ownedGalleries ? crypto.randomUUID().replaceAll('-', '') : null;
+          const result = await book.native(n, signal, span.value, id);
           if (signal.aborted) return;
           dismiss();
-          remember(b, n);
+          // 宿主会在 reply 前发出起始页。确认打开成功后记一次，后续靠事件推进。
+          if (id && result)
+            nativeGalleries.set(id, { item: summary(b), page: n, start: result.start, count: result.count });
+          rememberNative(b, n);
           const next = result?.start + result?.count;
           if (here.book && (here.nativeNext || next <= b.pages)) {
             here.nativeNext = next <= b.pages ? next : undefined;
@@ -1141,8 +1168,9 @@ async function drawDetail(r, signal) {
     service = api(b.site),
     rec = record(b);
   const art = cover(b);
-  const at = rec.page || 1;
-  const main = btn(at > 1 ? '继续阅读 · ' + at : '开始阅读', 'book', () => read(b, at), 'primary');
+  let at = rec.page || 1;
+  const resumeLabel = () => (at > 1 ? '继续阅读 · ' + at : '开始阅读');
+  const main = btn(resumeLabel(), 'book', () => read(b, at), 'primary');
   const jump = input('跳到页码', at, 'number');
   jump.min = 1;
   jump.max = b.pages;
@@ -1152,6 +1180,19 @@ async function drawDetail(r, signal) {
     () => native(new Book(b), at),
     'outline',
     '用 Asako 看图器打开'
+  );
+  // 只改续读控件，不因后台翻页重建详情、重载预览或覆盖正在输入的跳页值。
+  page.addEventListener(
+    'native-page',
+    ({ detail: { key, n } }) => {
+      if (key !== keyOf(b) || n === at) return;
+      if (jump.value === String(at)) jump.value = n;
+      at = n;
+      main.title = resumeLabel();
+      main.setAttribute('aria-label', main.title);
+      main.replaceChildren(icon('book'), main.title);
+    },
+    { signal }
   );
   const fav = btn(rec.shelf ? '已收藏' : '收藏', 'heart', () => shelve(b), rec.shelf ? 'active' : 'outline');
   const header = h(
@@ -1654,21 +1695,22 @@ function account() {
 // 登录窗口由宿主独立创建。只依据 init 的能力标记开放入口，不能用版本号猜测，
 // 也不尝试从系统浏览器或远程页面读 Cookie。旧版的 open_url 仅用于手动登录。
 async function webLogin(signal) {
-  // 代理、证书和登录窗口错误由 1.4.0 返回固定代码，不向界面展示原始响应或秘密。
+  // 只翻译宿主的固定错误码，不展示远端正文或带参数的验证网址。
   const messages = {
     unsupported: '此环境未启用网页登录，请更新 AsakoView 和 WebView2。',
     unavailable: '无法使用登录窗口，请确认插件数据目录可写。',
     busy: '已有登录或其他请求正在处理，请稍后再试。',
     inactive: '请切回 ASV-Hentai 后重新打开登录窗口。',
     profile_failed: '无法创建临时登录目录，请检查磁盘空间和写入权限。',
+    window_failed: '未能创建登录窗口，请切回 ASV-Hentai 后重试。',
     proxy_unsupported: '登录窗口无法使用当前代理，请在「设置 → 网络和代理」检查连接方式。',
     certificate_error: '论坛证书校验失败，已停止登录。请检查网络和系统时间。',
     browser_failed: '无法打开登录窗口，请检查 WebView2 运行环境。',
     authentication_failed: '登录窗口无法完成网络认证，请检查代理设置。',
     navigation_blocked: '登录页跳转到了许可范围以外的地址，已停止登录。',
-    navigation_failed: '论坛登录页未能打开。旧版登录窗口遇到验证页可能自动关闭，请检查 AsakoView 更新和网络设置。',
+    navigation_failed: '论坛登录页未能打开。请检查网络与代理；若遇验证页闪退，请更新到 AsakoView 1.5.0 或更高版本。',
     commit_failed: '保存登录状态失败，请检查插件数据目录是否可写。',
-    Timeout: '网页登录超时，请重新打开登录窗口。',
+    Timeout: '网页登录超时。若验证页一直没有变化，请先检查网络和代理，再重新打开登录窗口。',
   };
   let done;
   try {
@@ -1712,7 +1754,7 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
   if (web) {
     content.append(
       h('div', 'login-origin', icon('user', 21), h('strong', '', 'forums.e-hentai.org')),
-      h('p', 'muted', '请在官方窗口登录并完成验证。勾选「记住我」可在重启后保持登录。成功后窗口自动关闭，无需复制 Cookie。')
+      h('p', 'muted', '验证页可能会自动刷新，请稍候。进入论坛后登录，想在重启后保持登录请勾选「记住我」。成功后窗口自动关闭，无需复制 Cookie。')
     );
   } else if (cookieMode) {
     content.append(
@@ -1943,7 +1985,7 @@ function settings() {
     '设置',
     content,
     [
-      h('small', 'muted', 'ASV-Hentai 1.2.0 · 推荐 AsakoView 1.4.0+'),
+      h('small', 'muted', 'ASV-Hentai 1.3.0 · 推荐 AsakoView 1.5.1+'),
       h('div', 'spacer'),
       btn('完成', 'tick', dismiss, 'primary'),
     ],

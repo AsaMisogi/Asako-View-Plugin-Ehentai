@@ -21,7 +21,7 @@ const detail = `<h1 id="gn">${titles[0]}</h1><h1 id="gj">夏の終わり</h1>
 <div id="taglist"><div id="td_artist:atelier"></div><div id="td_language:chinese"></div><div id="td_other:artbook"></div></div>
 <div id="gdt">${[1,2,3,4,5,6,7].map(n=>`<a href="/s/afecef1234/1-${n}"><img src="https://ehgt.org/t/${n}.jpg"></a>`).join('')}</div>`;
 const file=async name=>readFile(name,'utf8');
-async function mount(t, web = false) {
+async function mount(t, web = false, shared = false) {
   const browser=await chromium.launch({channel:'msedge',headless:true});
   t.after(()=>browser.close());
   const tab=await browser.newPage({viewport:{width:1220,height:820}});
@@ -36,12 +36,13 @@ async function mount(t, web = false) {
     return route.fulfill({body:await file(name),contentType:{html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'}[name.split('.')[1]]});
   });
   const sdk=await file('../Asako-View/crates/asakoview-app/src/extensions/sdk.js');
-  await tab.addInitScript({content:`window.chrome.webview=new EventTarget();`+sdk});
+  const buffers = shared ? 'window.released=0;window.chrome.webview.releaseBuffer=()=>window.released++;' : '';
+  await tab.addInitScript({content:`window.chrome.webview=new EventTarget();`+buffers+sdk});
   // 在模块初始化读取本地设置之前模拟升级前的分类与代理配置。
   if(web)await tab.addInitScript(()=>localStorage.setItem('shiori.1.prefs',JSON.stringify({exclude:767,proxy:'direct'})));
   await tab.goto('https://asako.invalid/index.html',{waitUntil:'commit'});
   await tab.waitForLoadState('domcontentloaded');
-  await tab.evaluate(({colors,list,detail,web})=>{
+  await tab.evaluate(({colors,list,detail,web,shared})=>{
     const port=window.chrome.webview;
     const dispatch=window.send=data=>port.dispatchEvent(new MessageEvent('message',{data}));
     const sample=n=>{
@@ -63,7 +64,23 @@ async function mount(t, web = false) {
       dispatch({type:'reply',id:pending,data:{ok:true},error});
       pending=null;
     };
-    port.postMessage=({data:m,id,type})=>{
+    // 模拟宿主异步归还共享缓冲区；实际的分块、取消、字节复制和释放仍由 SDK 与扩展完成。
+    window.blocks=[];
+    window.peak=0;
+    let active=0;
+    port.postMessage=({data:m,id,type,assetId,offset,length})=>{
+      if(type==='read_asset'){
+        window.peak=Math.max(window.peak,++active);
+        window.blocks.push([assetId,offset,length]);
+        setTimeout(()=>{
+          --active;
+          const buffer=new Uint8Array(length).fill(Number(assetId.slice(6))+(offset?10:0)).buffer;
+          port.dispatchEvent(Object.assign(new Event('sharedbufferreceived'),{
+            additionalData:{type:'asako:bytes',id},getBuffer:()=>buffer,
+          }));
+        },15);
+        return;
+      }
       if(type==='cancel'&&id===pending)window.cancelled=true;
       if(type!=='invoke')return;
       const {password,cookie,...fields}=m;
@@ -94,18 +111,53 @@ async function mount(t, web = false) {
       if(m.op==='thumb')data=sample(+m.url.match(/(\d+)\.jpg/)[1]);
       if(m.op==='scan')data=Array.from(cache.keys());
       if(m.op==='chunk')data=cache.get(m.page)||null;
+      if(m.op==='asset'){
+        data={id:'asset-'+m.page,size:1048576+11,mime:'image/png'};
+        window.onRegister?.(m.page);
+      }
       if(m.op==='gallery')data={count:m.count,start:m.start};
       if(m.op==='download'){cache.set(m.page,sample(m.page-1));data={size:cache.get(m.page).size};}
       setTimeout(()=>dispatch({type:'reply',id,data}),m.op==='download'?60:6);
     };
     dispatch({type:'asako:visibility',active:true});
-    dispatch({type:'init',colors,...(web?{capabilities:{web_login:true}}:{})});
-  },{colors,list,detail,web});
+    dispatch({type:'init',colors,capabilities:{web_login:web,read_bytes:shared,read_asset:shared}});
+  },{colors,list,detail,web,shared});
   const click=(name,root='body')=>tab.locator(root).getByRole('button',{name,exact:true}).click();
   const shot=async name=>{await tab.waitForTimeout(320);await tab.screenshot({path:'.work/'+name+'.png'});};
   await tab.waitForSelector('.tile img[src]');
   return {tab,click,shot,errors};
 }
+
+test('真实 SDK：共享读取串行、前台翻页优先、取消登记时仍回收资源',async t=>{
+  const {tab,errors}=await mount(t,false,true);
+  const result=await tab.evaluate(async colors=>{
+    send({type:'context',colors});
+    const {Book}=await import('/library.js');
+    const book=new Book({site:'eh',gid:'1',token:'afecef1234',pages:3});
+    const reading=book.load(1,{prefetch:true});
+    const current=book.load(2);
+    const cancelled=new AbortController();
+    // 让取消准确发生在登记已发出、编号还未返回的间隙，不依赖轮询和机器速度。
+    window.onRegister=page=>{if(page===3)cancelled.abort()};
+    const obsolete=book.load(3,{signal:cancelled.signal}).catch(e=>e.name);
+    const blobs=await Promise.all([reading,current]);
+    const samples=await Promise.all(blobs.map(async b=>{
+      const a=new Uint8Array(await b.arrayBuffer());
+      return [b.type,b.size,a[0],a.at(-1)];
+    }));
+    return {samples,cancel:await obsolete,blocks,peak,released};
+  },dark);
+  assert.deepEqual(result.samples,[['image/png',1048587,1,11],['image/png',1048587,2,12]]);
+  assert.equal(result.cancel,'AbortError');
+  assert.equal(result.peak,1);
+  assert.equal(result.released,4);
+  assert.deepEqual(result.blocks.map(x=>x[2]).sort((a,b)=>a-b),[11,11,1048576,1048576]);
+  assert.equal(result.blocks.at(-1)[0],'asset-1');
+  await tab.waitForFunction(()=>calls.filter(c=>c.op==='release').length===3);
+  assert.deepEqual(await tab.evaluate(()=>calls.filter(c=>c.op==='release').map(c=>c.id).sort()),['asset-1','asset-2','asset-3']);
+  assert.equal(await tab.evaluate(()=>calls.some(c=>c.op==='chunk')),false);
+  assert.deepEqual(errors,[]);
+});
 
 test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅深色、站点切换和小窗',async t=>{
   const {tab,click,shot,errors}=await mount(t);

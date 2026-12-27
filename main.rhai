@@ -181,7 +181,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.2.0" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.3.0" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)
@@ -637,9 +637,9 @@ fn evict(root, items) {
     true
 }
 
-// 动态回调与标签页不共享内存。只传画廊标识、已知页键和请求设置，
+// 动态回调与标签页不共享内存。chapter 只在宿主内传递，
 // 不传整条消息、临时 Cookie、标题或短期图片 URL。登出由宿主撤销整本。
-fn dynamic_gallery(m, title) {
+fn dynamic_gallery(folder, m, title) {
     if m.original || (m.cookie != () && m.cookie != "") { throw "临时 Cookie 或优先原图请分段打开"; }
     if m.start != 1 || !positive(m.batch) || m.batch > m.count || type_of(m.index) != "map" {
         throw "缺少书页索引，请刷新画廊";
@@ -653,10 +653,13 @@ fn dynamic_gallery(m, title) {
     let chapter = with_proxy(#{
         prefix: m.prefix, member: status(account(m)).member, batch: m.batch, index: m.index
     }, m.proxy);
+    // 1.5+ 才能返回 asset。路径来自宿主私有目录，绝不采用页面提供的路径。
+    if m.gallery_id != () { chapter.folder = folder; }
     let gallery = with_proxy(#{
         action: "open_dynamic_gallery", count: m.count, page: m.page, title: title,
         chapter: json_stringify(chapter), session: "forum", prefetch: "none"
     }, m.proxy);
+    if m.gallery_id != () { gallery.gallery_id = m.gallery_id; }
     [gallery, reply(#{count: m.count, start: 1, page: m.page})]
 }
 
@@ -686,6 +689,15 @@ fn resolve_native(ctx) {
     let ch = json_parse(ctx.chapter);
     let cookies = read_account(#{});
     if status(cookies).member != ch.member { return #{error: "login_required"}; }
+    // 每次翻页按实际文件检查，包括打开后才下载的页和重试槽。只交相对路径，
+    // 由宿主核对私有目录与文件版本；命中不查站点目录也不请求 /s/。
+    if ch.folder != () {
+        let cached = find_page(ch.folder, ctx.page);
+        if cached != () {
+            let file = cached.path.sub_string(ch.folder.len() + 1);
+            return #{asset: "pages/" + ch.prefix + "/normal/" + file};
+        }
+    }
     let net = #{cookies: cookies, proxy: ch.proxy};
     try {
         let link = native_link(ch, ctx.page, net);
@@ -695,6 +707,11 @@ fn resolve_native(ctx) {
         #{url: image.url, headers: image.headers}
     } catch (e) {
         // 宿主只接收结构化状态，解析异常和服务端原文都不交给页面。
+        if ch.folder != () {
+            if e.starts_with("站点要求浏览器验证") { return #{error: "challenge_required"}; }
+            if e.starts_with("图片配额已用完") { return #{error: "quota_exhausted"}; }
+            if e.starts_with("ExHentai 未确认访问权限") { return #{error: "forbidden"}; }
+        }
         if e.starts_with("访问过于频繁") || e.starts_with("图片配额已用完") {
             return #{error: "rate_limited"};
         }
@@ -712,12 +729,15 @@ fn native_gallery(folder, m) {
     if m.urls != () && (type_of(m.urls) != "array" || (m.urls.len() != 0 && m.urls.len() != m.count)) {
         throw "书页索引与图集不符";
     }
+    if m.gallery_id != () && (!allowed(m.gallery_id, "0123456789abcdef", 32) || m.gallery_id.len() != 32) {
+        throw "无效的图集标识";
+    }
     let title = m.title;
     if type_of(title) != "string" { title = "E-Hentai"; }
     title.replace("\n", " "); title.replace("\r", " "); title.replace("\t", " ");
     title.trim(); title.truncate(256);
     if title == "" { title = "E-Hentai"; }
-    if m.dynamic == true { return dynamic_gallery(m, title); }
+    if m.dynamic == true { return dynamic_gallery(folder, m, title); }
     let paths = [];
     let network = 0;
     let net = ();
@@ -737,6 +757,7 @@ fn native_gallery(folder, m) {
         paths.push(#{url: image.url, headers: image.headers});
     }
     let gallery = #{action: "open_gallery", title: title, paths: paths, page: m.page - m.start + 1};
+    if m.gallery_id != () { gallery.gallery_id = m.gallery_id; }
     if network > 0 { gallery = with_proxy(gallery, m.proxy); }
     [gallery, reply(#{count: m.count, start: m.start, page: m.page})]
 }
@@ -773,6 +794,11 @@ fn handle(ctx) {
     if m.op == "thumb" { return reply(thumb(root, m)); }
     if m.op == "clear" { return reply(clear_cache(root, m.keep)); }
     if m.op == "evict" { return reply(evict(root, m.items)); }
+    if m.op == "release" {
+        if type_of(m.id) != "string" || !m.id.starts_with("asset-") { throw "资源标识无效"; }
+        release_asset(m.id);
+        return reply(true);
+    }
 
     if !good_prefix(m.prefix) { throw "无效的画廊标识"; }
     let book = path_join(path_join(root, "pages"), m.prefix);
@@ -788,9 +814,15 @@ fn handle(ctx) {
     if m.op == "download" {
         return reply(store_page(folder, m, #{cookies: account(m), proxy: m.proxy}));
     }
-    if m.op == "chunk" {
+    if m.op == "asset" || m.op == "chunk" {
         let file = find_page(folder, m.page);
         if file == () { return reply(()); }
+        if m.op == "asset" {
+            // 1.5+ 只登记当前插件已校验格式和页码的私有缓存。前端只拿到临时编号，
+            // 不能传相对路径，也看不到绝对路径。宿主分块读取时会再次核对文件修订。
+            let relative = file.path.sub_string(root.len() + 1);
+            return reply(#{id: register_asset(relative), mime: file.mime, size: file.size});
+        }
         if type_of(m.offset) != "i64" || m.offset < 0 || m.offset >= file.size { throw "无效的图片读取位置"; }
         let data = fs_read_chunk(file.path, m.offset, 1048576);
         data.mime = file.mime;

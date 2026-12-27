@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""在扩展的 .work 中离线编译 AsakoView 1.4.0 的运行时与安装逻辑，不加载用户配置。"""
+"""在扩展的 .work 中离线编译 AsakoView 1.5.1 的运行时与安装逻辑，不加载用户配置。"""
 from pathlib import Path
 import shutil
 import subprocess
@@ -48,8 +48,9 @@ use std::{
     sync::atomic::AtomicBool, time::{Duration, Instant, SystemTime},
 };
 use asakoview_plugin::{
-    Action, Catalog, Context, DynamicGallerySpec, GalleryPrefetch, GalleryReason, LoginCommitOutcome,
-    LoginCookie, LoginLease, ProxyPlan, Script, manifest::Manifest,
+    Action, Catalog, Context, ContributionTarget, DynamicGallerySpec, GalleryEventKind, GalleryIdentity,
+    GalleryPage, GalleryPrefetch, GalleryReason, GallerySource, LoginCommitOutcome, LoginCookie,
+    LoginLease, ProxyPlan, Script, manifest::Manifest,
 };
 use anyhow::{Result, ensure, Context as _};
 use serde_json::{Value, json};
@@ -82,17 +83,22 @@ fn enable(cat: &mut Catalog) -> Result<()> {
     Ok(())
 }
 
+fn from_market(mode: &str) -> bool {
+    matches!(mode, "market" | "market-upgrade")
+}
+
 fn install(file: PathBuf, user: &Path, mode: &str, previous: Option<String>) -> Result<String> {
     use package::Source;
     let mut cat = Catalog::default();
-    if mode == "upgrade" {
+    let upgrade = matches!(mode, "upgrade" | "market-upgrade");
+    if upgrade {
         // 验证已手动启用过的旧包被替换后，新包必须重新等待授权。
         let old = PathBuf::from(previous.context("缺少旧包")?).canonicalize()?;
         let (_stage, old) = package::prepare(Source::Zip(old), user)?;
         package::publish(old, user, &mut cat)?;
         enable(&mut cat)?;
     }
-    let source = if mode == "market" {
+    let source = if from_market(mode) {
         let repo = repository(REPO).context("市场仓库名无效")?;
         let (item, _) = parse(&repo, &std::fs::read("plugin.toml")?, false)?;
         for q in ["ASV-Hentai", "ehentai", "exhentai", "E-Hentai", "画廊", "漫画", "AsaMisogi 漫画"] {
@@ -104,7 +110,7 @@ fn install(file: PathBuf, user: &Path, mode: &str, previous: Option<String>) -> 
     };
     let (_stage, item) = package::prepare(source, user)?;
     let version = item.plugin.manifest.version.clone();
-    if mode == "upgrade" {
+    if upgrade {
         package::replace(item, user, &mut cat, 0)?;
     } else {
         package::publish(item, user, &mut cat)?;
@@ -135,11 +141,14 @@ fn load(file: PathBuf, user: &Path, mode: &str, previous: Option<String>) -> Res
     ensure!(p.manifest.id == "asako-ehentai" && !p.enabled);
     if let Some(version) = version {
         ensure!(p.pending && p.manifest.version == version);
-        let origin = (mode == "market").then(|| format!("https://github.com/{REPO}"));
+        let origin = from_market(mode).then(|| format!("https://github.com/{REPO}"));
         ensure!(p.origin == origin);
         eprintln!("ZIP OK: {} {}", p.manifest.id, version);
     }
+    ensure!(cat.bar_entries().next().is_none(), "待启用插件不应出现在扩展栏");
     enable(&mut cat)?;
+    ensure!(cat.bar_entries().eq([(0, ContributionTarget::View("library".into()))]),
+            "扩展栏缺少书库入口");
     let (_, _, view) = cat.view("asako-ehentai/library").context("缺少书库视图")?;
     ensure!(view.handler.as_deref() == Some("handle"));
     Ok(cat)
@@ -179,13 +188,17 @@ fn resolve(script: &Script, gallery: &DynamicGallerySpec, msg: &Value) -> Result
         "refresh" => GalleryReason::Refresh,
         _ => anyhow::bail!("无效的图集解析原因"),
     };
-    // 仅报告图片来源和头名称，不输出签名路径、查询串、Cookie 或请求头值。
+    // 1.5 的本地页使用不可联网的固定 URN；按来源分流并用真实文件句柄试读。
+    // 仅报告大小、图片来源和头名称，不输出路径、签名、Cookie 或请求头值。
     Ok(match script.resolve_gallery_page(gallery, page.try_into()?, reason, Default::default()) {
-        Ok(p) => json!([{
-            "origin": p.url().origin().ascii_serialization(),
-            "headers": p.headers().keys().collect::<Vec<_>>(), "expires_at": p.expires_at,
-        }]),
-        Err(e) => json!({"error":format!("{e:?}")}),
+        Ok(p) => match p.source() {
+            GallerySource::Asset(a) => json!([{"asset":true, "size":a.read_bytes(0, 1)?.size}]),
+            GallerySource::Remote(_) => json!([{
+                "origin": p.url().origin().ascii_serialization(),
+                "headers": p.headers().keys().collect::<Vec<_>>(), "expires_at": p.expires_at,
+            }]),
+        },
+        Err(e) => json!({"error":format!("{e:?}"), "details":e.details()}),
     })
 }
 
@@ -194,6 +207,23 @@ fn run(script: &Script, entry: &str, dir: &str, message: Value, commit: bool,
     if message.get("resolve").is_some() && message.get("op").is_none() {
         return resolve(script, gallery.as_ref().context("尚未打开动态图集")?, &message);
     }
+    // 模拟 SDK 的独立 readAsset 消息，只接受脚本在当前数据根登记过的资源。
+    if let Some(id) = message.get("readAsset") && message.get("op").is_none() {
+        ensure!(Path::new(dir).starts_with(Path::new(".work").canonicalize()?), "测试资产仅限 .work");
+        let offset = message.get("offset").map_or(Some(0), Value::as_u64).context("invalid_offset")?;
+        let length = message.get("length").map_or(Some(1 << 20), Value::as_u64).context("invalid_length")?;
+        let chunk = script.read_asset(dir, id.as_str().context("invalid_asset")?, offset, length)?;
+        return Ok(json!([{"size":chunk.size, "bytes":chunk.bytes}]));
+    }
+    let report_id = message.get("gallery_id").is_some();
+    let progress = |mut value: Value, identity: &GalleryIdentity, page: usize| -> Result<Value> {
+        let event = script.gallery_event(identity, GalleryEventKind::GalleryProgress, page)
+            .context("宿主未向所属插件派发图集进度")?;
+        if report_id {
+            value["gallery_id"] = json!(event.gallery_id);
+        }
+        Ok(value)
+    };
     let ctx = Context {
         view_id:"library".into(), message, plugin_data_dir:dir.into(), ..Default::default()
     };
@@ -204,7 +234,19 @@ fn run(script: &Script, entry: &str, dir: &str, message: Value, commit: bool,
         out.push(match a {
             Action::Reply(data) => json!({"data":data}),
             Action::OpenGallery(paths, page) => json!({"local":paths, "page":page}),
-            Action::OpenOnlineGallery(g) => json!({"online":g.pages.len(), "title":g.title, "page":g.page}),
+            Action::OpenOnlineGallery(g) => {
+                // 1.5 中带标题的纯本地清单也走此动作；不要误报为网络页。
+                let local: Option<Vec<&str>> = g.pages.iter().map(|p| match p {
+                    GalleryPage::Local(p) => Some(&**p),
+                    GalleryPage::Remote(_) => None,
+                }).collect();
+                let value = if let Some(paths) = local {
+                    json!({"local":paths, "title":g.title, "page":g.page})
+                } else {
+                    json!({"online":g.pages.len(), "title":g.title, "page":g.page})
+                };
+                progress(value, &g, g.page)?
+            }
             Action::OpenDynamicGallery(g) => {
                 let prefetch = match g.prefetch() {
                     GalleryPrefetch::None => "none",
@@ -214,6 +256,7 @@ fn run(script: &Script, entry: &str, dir: &str, message: Value, commit: bool,
                     "dynamic":g.count(), "title":g.title(), "page":g.page(),
                     "session":g.session(), "prefetch":prefetch,
                 }), g.proxy());
+                let value = progress(value, &g, g.page())?;
                 *gallery = Some(g);
                 value
             }

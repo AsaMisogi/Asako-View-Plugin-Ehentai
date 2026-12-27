@@ -111,9 +111,15 @@ export function sessionCookie(value, id = '') {
 }
 export const isManual = () => !!manualCookie;
 const waiting = [];
+// 每个 WebView 只有一个二进制读取槽。按块调度而不是锁住整本：
+// 翻页时当前页可排到预读页前面，图片下载和普通请求仍然可以并发。
+let readingAsset = false;
 function drain() {
   while (window.asako.active && running < 5 && waiting.length) {
-    const job = waiting.shift();
+    const index = readingAsset ? waiting.findIndex((job) => !job.binary) : 0;
+    if (index < 0) return;
+    const [job] = waiting.splice(index, 1);
+    if (job.binary) readingAsset = true;
     job.signal?.removeEventListener('abort', job.drop);
     ++running;
     job
@@ -121,6 +127,7 @@ function drain() {
       .then(job.resolve, job.reject)
       .finally(() => {
         --running;
+        if (job.binary) readingAsset = false;
         drain();
       });
   }
@@ -134,6 +141,7 @@ export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}
     const job = {
       signal,
       priority,
+      binary: msg.op === 'readAsset',
       resolve,
       reject,
       run: async () => {
@@ -145,8 +153,12 @@ export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}
           req.cookie = manualCookie;
         for (let attempt = 0; ; attempt++) {
           try {
+            if (msg.op === 'readAsset') {
+              return await window.asako.readAsset(msg.id, { offset: msg.offset, length: msg.length, signal });
+            }
             return await window.asako.invoke(req, {
-              signal,
+              // 登记已经发出时仍接收编号，由 load 的 finally 释放；取消令牌仍能移除排队项。
+              signal: msg.op === 'asset' ? undefined : signal,
               onProgress,
               timeoutMs: timeoutMs ?? (['thumb', 'download'].includes(msg.op) ? 160000 : 65000),
             });
@@ -320,27 +332,39 @@ export class Book {
   }
   async load(page, { signal, retry = false, prefetch = false } = {}) {
     const priority = prefetch ? 3 : 0;
+    // 只有 init 提供能力列表，后续的 context 只有主题等变动，不可据此关闭高速通道。
+    const shared = (await window.ready)?.capabilities?.read_asset === true &&
+      typeof window.asako.readAsset === 'function';
     const chunk = (offset) => invoke({ op: 'chunk', ...this.id, page, offset }, { signal, priority });
-    let data = retry ? null : await chunk(0);
+    const open = () => shared ? invoke({ op: 'asset', ...this.id, page }, { signal, priority }) : chunk(0);
+    let data = retry ? null : await open();
     if (!data) {
       await this.download(page, signal, retry, priority);
-      data = await chunk(0);
+      data = await open();
     }
     if (!data) throw Error('未读到图片，请重试。');
-    const { mime, size } = data;
+    const { mime, size, id } = data;
     const parts = [];
-    for (let offset = 0; offset < size;) {
-      signal?.throwIfAborted();
-      const part = bytes(data.base64);
-      if (!part.length || data.size !== size) throw Error('缓存不完整，请重新下载。');
-      parts.push(part);
-      offset += part.length;
-      if (offset < size) data = await chunk(offset);
+    try {
+      for (let offset = 0; offset < size;) {
+        signal?.throwIfAborted();
+        const length = Math.min(1048576, size - offset);
+        const part = shared
+          ? await invoke({ op: 'readAsset', id, offset, length }, { signal, priority })
+          : bytes(data.base64);
+        if (data.size !== size || part.byteLength !== length) throw Error('缓存不完整，请重新下载。');
+        parts.push(part);
+        offset += length;
+        if (!shared && offset < size) data = await chunk(offset);
+      }
+    } finally {
+      // 停止阅读也要释放；不让释放请求跟着已取消的翻页请求一起撤销。
+      if (shared) invoke({ op: 'release', id }, { priority: 1 }).catch(() => {});
     }
     track(this.item, this.id, page, size);
     return new Blob(parts, { type: mime });
   }
-  async native(page, signal, span = prefs.nativeSize) {
+  async native(page, signal, span = prefs.nativeSize, galleryId) {
     const have = new Set(await this.scan(signal));
     const pages = this.item.pages;
     const full = have.size === pages && [...have].every((p) => p <= pages);
@@ -358,6 +382,7 @@ export class Book {
         .slice(0, 214)
         .join('') + range;
     const gallery = { op: 'gallery', ...this.id, start, count, page, title };
+    if (galleryId) gallery.gallery_id = galleryId;
     if (dynamic) {
       // 只交已读目录里的 /s/ 页键，不提前拉后续目录或临时图片地址。
       if (!this.batch) this.index(await this.service.detail(this.item, 0, signal));

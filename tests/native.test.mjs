@@ -186,6 +186,23 @@ test('图片解析、换线、原图跳转、已缓存页复用与本地/混排�
   assert.deepEqual(a[14], [{data:[]}]);
 });
 
+test('私有资源从校验过的页缓存登记，分块读回、释放及拒绝越界路径', () => {
+  const asset = {op:'asset', ...page};
+  const get = {readAsset:'asset-1', offset:3, length:4};
+  const a = run('assets', [
+    asset, {op:'download', ...page, url:url(1), cookie},
+    {...asset,path:'../test.txt'}, get, {...get,offset:12},
+    {op:'release',id:'asset-1'}, get, {...asset,prefix:'../cache'},
+  ]);
+  assert.deepEqual(a[0],[{data:null}]);
+  assert.deepEqual(a[2],[{data:{id:'asset-1',mime:'image/gif',size:12}}]);
+  assert.deepEqual(a[3],[{size:12,bytes:[...Buffer.from('89a0')]}]);
+  assert.deepEqual(a[4],[{size:12,bytes:[]}]);
+  assert.deepEqual(a[5],[{data:true}]);
+  assert.match(a[6].error,/invalid_asset/);
+  assert.match(a[7].error,/画廊标识/);
+});
+
 test('缩略图无个人凭据、不保留临时响应；对 200 错误页也做格式检查', () => {
   const req = {op:'thumb',nonce:'a'.repeat(32),cookie};
   const a = run('thumbs', [

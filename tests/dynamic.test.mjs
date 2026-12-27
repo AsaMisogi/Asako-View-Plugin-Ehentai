@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {chromium} from '../.work/node_modules/playwright-core/index.mjs';
@@ -13,12 +13,15 @@ const gallery = {
 };
 
 // 只替换联网与会话读取，保留清单加载、动作解析、单页回调和登出撤销的真实宿主路径。
-function run(t, messages) {
+function run(t, messages, files = {}) {
   const dir = mkdtempSync('.work/dynamic-');
   t.after(() => rmSync(dir, {recursive:true, force:true}));
   const script = join(dir, 'fixture.rhai');
   const log = join(dir, 'requests.txt');
   writeFileSync(log, '');
+  const cache = join(dir, 'pages', gallery.prefix, 'normal');
+  mkdirSync(cache, {recursive:true});
+  for (const [name, bytes] of Object.entries(files)) writeFileSync(join(cache, name), bytes);
   const fixture = read('main.rhai')
     .replaceAll('https_request(', 'fake_request(')
     .replaceAll('https_session_cookie(', 'fake_cookie(');
@@ -44,6 +47,7 @@ function run(t, messages) {
         if path.ends_with("-7") { return #{status:404}; }
         if path.ends_with("-8") { return #{status:200,body:"<img id='img' src='https://ehgt.org/509.gif'>"}; }
         if path.ends_with("-9") { return #{status:200,body:"<img id='img' src='https://ehgt.org.invalid/secret'>"}; }
+        if path.ends_with("-10") { return #{status:200,body:"<title>Just a moment</title>"}; }
         return #{status:200,body:"<img id='img' src='https://cdn.hath.network:4444/i?sig=example'>"};
       }
       throw "不应访问此页";
@@ -91,7 +95,40 @@ test('真实宿主：拒绝临时会话、原图、越界或污染的页键，�
   assert.equal(requests.trim().split('\n').length, 5);
 });
 
-test('原生入口：新版默认按需整本，可选分段；旧版、临时 Cookie 和优先原图保留分段', async t => {
+test('1.5 原生图集：私有缓存命中与重试槽不耗网络，坏图跳过，删除后重新解析', t => {
+  const gallery_id = 'a'.repeat(32);
+  const m = {...gallery, gallery_id, folder:'../unexpected', index:{...gallery.index, 2:'abcdef0002'}};
+  const {results:r, requests} = run(t, [
+    {...m,gallery_id:'../bad-id'}, m, {resolve:1}, {resolve:14}, {resolve:2},
+    {...m,dynamic:false,count:1,page:1,urls:[]},
+    {...m,dynamic:false,start:14,count:1,urls:['']},
+    {op:'evict',items:[{prefix:m.prefix,page:1}]}, {resolve:1},
+    {op:'logout'}, {resolve:14},
+  ], {'1.gif':'GIF89a012345', '14.r.gif':'GIF89a01234567', '2.jpg':'not an image'});
+  assert.match(r[0].error, /图集标识/);
+  assert.equal(r[1][0].gallery_id, gallery_id);
+  assert.deepEqual(r[2], [{asset:true,size:12}]);
+  assert.deepEqual(r[3], [{asset:true,size:14}]);
+  assert.equal(r[4][0].origin, 'https://cdn.hath.network:4444');
+  assert.equal(r[5][0].gallery_id, gallery_id);
+  assert.equal(r[6][0].page, 1);
+  assert.equal(r[6][0].gallery_id, gallery_id);
+  assert.equal(r[8][0].origin, 'https://cdn.hath.network:4444');
+  assert.equal(r[10].error, 'Cancelled');
+  assert.equal(requests, 's/abcdef0002/123-2\ns/abcdef0011/123-1\n');
+});
+
+test('1.5 结构化错误区分人工验证与图片配额，旧协议仍用登录与限流提示', t => {
+  const m = {...gallery, index:{8:'abcdef0008', 10:'abcdef0010'}};
+  const {results:r} = run(t, [
+    {...m, gallery_id:'b'.repeat(32)}, {resolve:8}, {resolve:10},
+    m, {resolve:8}, {resolve:10},
+  ]);
+  assert.deepEqual([r[1],r[2],r[4],r[5]].map(v=>v.details.code),
+    ['quota_exhausted','challenge_required','rate_limited','login_required']);
+});
+
+test('原生入口：整本与分段后台同步实际页码；旧版、临时 Cookie 和优先原图保留分段', async t => {
   const browser = await chromium.launch({channel:'msedge',headless:true});
   t.after(()=>browser.close());
   const tab = await browser.newPage({viewport:{width:390,height:710}});
@@ -105,7 +142,12 @@ test('原生入口：新版默认按需整本，可选分段；旧版、临时 C
     return route.fulfill({body:read(pathname.slice(1)),contentType:type});
   });
   const sdk = read('../Asako-View/crates/asakoview-app/src/extensions/sdk.js');
-  await tab.addInitScript({content:'window.chrome.webview=new EventTarget();'+sdk});
+  await tab.addInitScript({content:'window.chrome.webview=new EventTarget();'+sdk+`
+    if (location.search === '?old') {
+      const host = window.asako;
+      window.asako = {invoke:host.invoke, get active(){return host.active;}};
+    }
+  `});
   const dialog = tab.locator('dialog');
   const open = () => tab.getByRole('button',{name:'用 Asako 看图器打开'}).click();
   const click = name => dialog.getByRole('button',{name,exact:true}).click();
@@ -114,8 +156,8 @@ test('原生入口：新版默认按需整本，可选分段；旧版、临时 C
     await dialog.waitFor({state:'hidden'});
     return tab.evaluate(()=>calls.at(-1));
   };
-  const mount = async dynamic => {
-    await tab.goto('https://asako.invalid/index.html',{waitUntil:'domcontentloaded'});
+  const mount = async (dynamic, old=false) => {
+    await tab.goto('https://asako.invalid/index.html'+(old?'?old':''),{waitUntil:'domcontentloaded'});
     await tab.evaluate(({dynamic,base})=>{
       const port = chrome.webview;
       const send = data => port.dispatchEvent(new MessageEvent('message',{data}));
@@ -125,6 +167,8 @@ test('原生入口：新版默认按需整本，可选分段；旧版、临时 C
       port.postMessage = ({type,id,data:m})=>{
         if(type!=='invoke') return;
         calls.push(m);
+        if (m.gallery_id)
+          send({type:'gallery_progress', galleryId:m.gallery_id, page:m.page-m.start+1, count:m.count});
         const data = {status:{loggedIn:true,member:'314'},text:detail,scan:window.cached||[],
           gallery:{start:m.start,count:m.count}}[m.op];
         send({type:'reply',id,data});
@@ -134,6 +178,15 @@ test('原生入口：新版默认按需整本，可选分段；旧版、临时 C
     },{dynamic,base});
     await open();
   };
+  const emit = (m,page,type='gallery_progress') => tab.evaluate(
+    data=>chrome.webview.dispatchEvent(new MessageEvent('message',{data})),
+    {type, galleryId:m.gallery_id, page, count:m.count}
+  );
+  const saved = () => tab.evaluate(async()=> (await import('/library.js')).allBooks()[0]?.page);
+  const visible = active => tab.evaluate(active=>{
+    chrome.webview.dispatchEvent(new MessageEvent('message',{data:{type:'asako:visibility',active}}));
+    return window.asako.active;
+  }, active);
   await mount(true);
   assert.equal(await dialog.locator('select').inputValue(),'all');
   await dialog.getByPlaceholder('起始页').fill('57');
@@ -142,12 +195,35 @@ test('原生入口：新版默认按需整本，可选分段；旧版、临时 C
   assert.deepEqual([book.dynamic,book.start,book.page,book.count,book.batch,book.member], [true,1,57,61,10,'314']);
   assert.equal(book.index[10],'abcdef0011');
   assert.ok(!book.urls && !book.cookie);
+  assert.match(book.gallery_id, /^[0-9a-f]{32}$/);
+  await emit({...book,gallery_id:'foreign'},3);
+  await emit({...book,count:60},3);
+  for (const bad of [0,62,1.5,'1']) await emit(book,bad);
+  assert.equal(await saved(),57);
+  assert.equal(await visible(false),false);
+  await emit(book,59);
+  assert.equal(await saved(),59);
+  assert.equal(await visible(true),true);
+  await tab.getByRole('button',{name:'继续阅读 · 59'}).waitFor();
+  assert.equal(await tab.getByPlaceholder('跳到页码').inputValue(),'59');
   assert.equal(await tab.evaluate(()=>calls.filter(m=>m.op==='text').length),1);
   await open();
+  assert.equal(await dialog.getByPlaceholder('起始页').inputValue(),'59');
   await dialog.locator('select').selectOption('3');
-  await dialog.getByPlaceholder('起始页').fill('1');
-  assert.equal((await submit()).urls.length,3);
-  await tab.getByText('在 Asako 打开下一组 · 4').waitFor();
+  await dialog.getByPlaceholder('起始页').fill('4');
+  const segment = await submit();
+  assert.equal(segment.urls.length,3);
+  assert.notEqual(segment.gallery_id,book.gallery_id);
+  await tab.getByText('在 Asako 打开下一组 · 7').waitFor();
+  await tab.getByPlaceholder('跳到页码').fill('32');
+  await emit(segment,2);
+  assert.equal(await tab.getByPlaceholder('跳到页码').inputValue(),'32');
+  await emit(book,59,'gallery_closed');
+  await emit(book,12);
+  assert.equal(await saved(),5);
+  await emit(segment,3,'gallery_closed');
+  await emit(segment,1);
+  assert.equal(await saved(),6);
   await tab.evaluate(async()=> (await import('/library.js')).sessionCookie('igneous=temporary','314'));
   await open();
   assert.equal(await dialog.locator('option[value="all"]').count(),0);
@@ -168,7 +244,15 @@ test('原生入口：新版默认按需整本，可选分段；旧版、临时 C
   const local = await submit();
   assert.ok(!local.dynamic && !local.urls.length && local.count===61);
   await tab.getByText(/在 Asako 打开下一组/).waitFor({state:'hidden'});
-  await mount(false);
+  await emit(local,41);
+  assert.equal(await saved(),41);
+  await tab.evaluate(async()=> (await import('/library.js')).configure({history:false}));
+  await emit(local,42,'gallery_closed');
+  assert.equal(await saved(),41);
+  await mount(true,true);
+  const older = await submit();
+  assert.ok(older.dynamic && !('gallery_id' in older));
+  await mount(false,true);
   assert.equal(await dialog.locator('option[value="all"]').count(),0);
   assert.deepEqual(errors,[]);
 });
