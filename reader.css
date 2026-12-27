@@ -1,0 +1,455 @@
+/* 工具栏跟随 Asako 主题；画布可单独调整，切换画布不影响应用外观。 */
+.er-reader {
+  --er-bg: var(--canvas);
+  --er-ink: var(--ink);
+  --er-ease: cubic-bezier(0.22, 0.85, 0.3, 1);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--ink);
+  background: var(--surface);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  isolation: isolate;
+  overflow: hidden;
+}
+.er-reader[data-paper='dark'] {
+  --er-bg: #17191e;
+  --er-ink: #e6e7eb;
+}
+.er-reader[data-paper='light'] {
+  --er-bg: #f4f3ef;
+  --er-ink: #23252a;
+}
+.er-reader svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.er-reader button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  gap: 6px;
+  border-radius: 7px;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    transform 110ms var(--er-ease),
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.er-reader button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.er-reader button:not(:disabled):active {
+  transform: scale(0.95);
+}
+.er-reader :is(button, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .er-reader button:not(:disabled):hover {
+    background: var(--chrome);
+    color: var(--accent);
+  }
+  .er-reader .er-number input:hover {
+    background: var(--chrome);
+  }
+}
+.er-reader button:is([aria-pressed='true'], [aria-expanded='true'], [aria-current='page']) {
+  background: var(--soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.er-bar,
+.er-nav,
+.er-number,
+.er-segment {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.er-bar {
+  padding: 0 12px;
+}
+.er-top {
+  flex: none;
+  height: 46px;
+  border-bottom: 1px solid var(--line);
+}
+.er-title,
+.er-info {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.er-title {
+  margin: 0 12px 0 4px;
+  font-weight: 500;
+  font-size: 14px;
+}
+.er-reader .er-segment button {
+  min-width: 44px;
+  padding-inline: 9px;
+}
+.er-line {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin-inline: 7px;
+}
+.er-reader [data-r='native'] {
+  color: var(--accent);
+  margin-right: 6px;
+}
+.er-reader [data-r='mark'][aria-pressed='true'] svg {
+  fill: currentColor;
+}
+.er-reader [data-r='more'] {
+  width: 22px;
+  min-width: 22px;
+  margin-left: -3px;
+  padding: 0;
+}
+.er-reader [data-r='more'] svg {
+  width: 15px;
+}
+
+/* 使用系统滚动物理行为，隐藏滚动条，用底部页码轨道避免滚动条随条漫窗口重排跳动。 */
+.er-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  outline: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  touch-action: none;
+  color: var(--er-ink);
+  background: var(--er-bg);
+  transition:
+    background-color 180ms ease,
+    color 180ms ease;
+}
+.er-screen::-webkit-scrollbar {
+  display: none;
+}
+.er-strip .er-screen {
+  touch-action: pan-x pan-y;
+}
+.er-screen.er-pan {
+  cursor: grab;
+}
+.er-screen.er-pan:active {
+  cursor: grabbing;
+}
+.er-stage {
+  position: relative;
+  overflow: clip;
+}
+.er-page {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  contain: layout paint;
+}
+.er-page img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  pointer-events: none;
+  animation: er-in 125ms ease-out;
+}
+.er-page:has(img)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, var(--er-shade));
+  pointer-events: none;
+}
+.er-loading {
+  opacity: 0;
+  animation: er-in 180ms ease-out 160ms forwards;
+}
+.er-loading::before {
+  content: '';
+  display: block;
+  width: 24px;
+  height: 24px;
+  margin: 0 auto 10px;
+  border: 2px solid color-mix(in srgb, var(--er-ink) 15%, transparent);
+  border-top-color: var(--er-ink);
+  border-radius: 50%;
+  animation: er-busy 820ms linear infinite;
+}
+.er-error {
+  padding: 12px;
+  text-align: center;
+  font-size: 14px;
+}
+.er-error p {
+  max-width: 350px;
+  max-height: 7.5em;
+  overflow: auto;
+  margin: 6px auto 14px;
+  opacity: 0.8;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.er-error [data-r='retry'] {
+  background: var(--soft);
+  color: var(--accent);
+  padding-inline: 14px;
+}
+
+/* 进度、页码和画布沿用 Asako 的左右镜像规则。 */
+.er-bottom {
+  flex: none;
+  padding-bottom: 6px;
+  border-top: 1px solid var(--line);
+}
+.er-reader .er-track {
+  --er-direction: to right;
+  display: block;
+  appearance: none;
+  width: calc(100% - 32px);
+  margin: 0 16px;
+  height: 18px;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+}
+.er-reader .er-track[dir='rtl'] {
+  --er-direction: to left;
+}
+.er-track::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(var(--er-direction), var(--accent) var(--er-percent), var(--line) var(--er-percent));
+}
+.er-track::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
+  background: var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--surface);
+  transition: transform 130ms var(--er-ease);
+}
+.er-track:active::-webkit-slider-thumb {
+  transform: scale(1.3);
+}
+.er-rtl .er-nav {
+  flex-direction: row-reverse;
+}
+.er-rtl .er-nav svg {
+  transform: rotate(180deg);
+}
+.er-number {
+  margin-inline: 2px 6px;
+  letter-spacing: 0.02em;
+}
+.er-number input {
+  height: 28px;
+  border: 0;
+  padding: 0;
+  text-align: center;
+  border-radius: 5px;
+  background: transparent;
+}
+.er-info {
+  color: var(--muted);
+}
+.er-reader [data-r='reset'] {
+  min-width: 56px;
+  padding-inline: 0;
+}
+.er-strip .er-bottom :is([data-r='width'], [data-r='contain'], [data-r='actual'], .er-line:last-of-type) {
+  display: none;
+}
+.er-quiet :is(.er-top, .er-bottom) {
+  display: none;
+}
+
+/* 浮层仅在打开时创建动画，不给高频翻页叠加位移。 */
+.er-panel,
+.er-flash {
+  position: absolute;
+  background: var(--elevated);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  box-shadow:
+    0 6px 24px #0002,
+    0 1px 4px #0001;
+}
+.er-panel {
+  top: 48px;
+  right: 12px;
+  max-height: calc(100% - 60px);
+  width: min(300px, calc(100% - 24px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px;
+  animation: er-panel 170ms var(--er-ease);
+}
+.er-panel b {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.er-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+}
+.er-row :is(.er-segment, input) {
+  margin: 0 0 0 auto;
+}
+.er-row input {
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+.er-row input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+}
+.er-row output {
+  width: 25px;
+  text-align: right;
+  color: var(--muted);
+}
+.er-keys {
+  display: grid;
+  grid-template-columns: auto auto;
+  row-gap: 7px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 8px;
+}
+.er-keys span:nth-child(even) {
+  text-align: right;
+  color: var(--ink);
+}
+.er-bookmarks div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--muted);
+}
+.er-bookmarks div button {
+  color: var(--ink);
+}
+.er-flash {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 78px;
+  border-radius: 9px;
+  padding: 7px 14px;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: er-in 120ms ease-out;
+}
+.er-quiet .er-flash {
+  bottom: 18px;
+}
+@keyframes er-busy {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes er-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes er-panel {
+  from {
+    transform: translateY(-5px);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 795px) {
+  .er-reader [data-r='native'] span {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .er-bar {
+    padding-inline: 5px;
+    gap: 1px;
+  }
+  .er-reader .er-line,
+  .er-reader [data-r='focus'] {
+    display: none;
+  }
+  .er-reader .er-title {
+    margin-inline: 1px;
+  }
+  .er-reader .er-segment button {
+    min-width: 37px;
+    padding-inline: 5px;
+  }
+  .er-reader [data-r='native'] {
+    margin: 0;
+  }
+  .er-reader .er-info {
+    visibility: hidden;
+  }
+}
+@media (max-width: 420px) {
+  .er-reader [data-r='actual'],
+  .er-reader [data-r='width'] {
+    display: none;
+  }
+  .er-reader .er-nav,
+  .er-reader .er-segment {
+    gap: 1px;
+  }
+}
+@media (max-width: 370px) {
+  .er-reader [data-r='contain'] {
+    display: none;
+  }
+  .er-row input[type='range'] {
+    width: 40%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .er-reader *,
+  .er-reader *::before {
+    animation: none !important;
+    transition: none !important;
+  }
+  .er-loading {
+    opacity: 1;
+  }
+}

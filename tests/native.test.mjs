@@ -1,0 +1,253 @@
+// 先运行 python tests/host.py。所有缓存与脚本副本均建于扩展自己的临时目录。
+import {after, test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {join} from 'node:path';
+
+const exe = '.work/host/target/debug/host.exe';
+const tmp = mkdtempSync('.work/native-');
+after(() => rmSync(tmp, {force: true, recursive: true}));
+const fixture = readFileSync('main.rhai', 'utf8')
+  .replaceAll('https_request(', 'fake_request(')
+  .replaceAll('https_download(', 'fake_download(')
+  .replaceAll('https_session_cookie(', 'fake_session_cookie(')
+  .replaceAll('https_session_clear(', 'fake_session_clear(')
+  + '\n' + readFileSync('tests/native-fixture.rhai', 'utf8');
+const prefix = 'eh-123-abcdef1234';
+const ex = 'ex-123-abcdef1234';
+const url = n => 'https://e-hentai.org/s/abcdef1234/123-' + n;
+const cookie = 'ipb_pass_hash=test; ipb_member_id=314; igneous=test';
+const page = {prefix, page: 1, original: false};
+
+function run(dir, messages, script, mode = '') {
+  const root = join(tmp, dir);
+  if (!script) {
+    mkdirSync(root, {recursive:true});
+    script = join(root, 'offline.rhai');
+    writeFileSync(script, fixture + '\nfn test_folder() { ' + JSON.stringify(root) + ' }\n');
+  }
+  const proc = spawnSync(exe, [script, root, 'handle', mode], {
+    input: messages.map(m => JSON.stringify(m)).join('\n') + '\n', encoding: 'utf8',
+  });
+  if (proc.error) throw proc.error;
+  assert.equal(proc.status, 0, proc.stderr);
+  return proc.stdout.trim().split('\n').map(line => JSON.parse(line));
+}
+
+test('真实宿主：状态不回传口令，入口限定论坛与剪贴板，缺页返回 null', () => {
+  const a = run('basic', [{op:'status'}, {op:'status', cookie}, {op:'forum'},
+    {op:'copy', text:'春'}, {op:'chunk', ...page, offset:0}, {op:'logout'}], 'main.rhai');
+  assert.deepEqual(a[0], [{data:{loggedIn:false, member:'', ex:false}}]);
+  assert.deepEqual(a[1], [{data:{loggedIn:true, member:'314', ex:true}}]);
+  assert.match(a[2][0].action, /forums\.e-hentai\.org\/index\.php\?act=Login/);
+  assert.match(a[3][0].action, /Copy\("春"/);
+  assert.deepEqual(a[4], [{data:null}]);
+  assert.deepEqual(a[5], a[0]);
+});
+
+const signin = username => ({op:'login',username,password:'fixture & 测试'});
+const guest = [{data:{loggedIn:false, member:'', ex:false}}];
+const member = [{data:{loggedIn:true, member:'314', ex:false}}];
+const calls = dir => readFileSync(join(tmp,dir,'calls.txt'),'utf8');
+
+test('论坛表单：仅 POST 一次，识别成功会话、禁止切号覆盖，退出后可再登', () => {
+  mkdirSync(join(tmp,'login'));
+  writeFileSync(join(tmp,'login','session.txt'), 'ipb_member_id=0; ipb_pass_hash=deleted');
+  const a = run('login', [
+    {op:'status'}, signin('success'), {op:'status'}, signin('success'), {op:'web_login'},
+    {op:'logout'}, {op:'status'}, {...signin('via-proxy'),proxy:'direct'},
+    {op:'status',cookie:'igneous=fixture'}, {op:'status'},
+  ]);
+  assert.deepEqual(a[0], guest);
+  assert.deepEqual(a[1], member);
+  assert.deepEqual(a[2], member);
+  assert.match(a[3].error, /请先退出/);
+  assert.match(a[4].error, /请先退出/);
+  assert.deepEqual(a[5], guest);
+  assert.deepEqual(a[6], guest);
+  assert.deepEqual(a[7], member);
+  assert.deepEqual(a[8], [{data:{loggedIn:true,member:'314',ex:true}}]);
+  assert.deepEqual(a[9], member);
+  assert.equal(calls('login'), 'POST\nPOST\n');
+  assert.doesNotMatch(JSON.stringify(a), /fixture|PassWord|pass_hash/);
+});
+
+test('挑战、限流、密码错误、失效及传输中断：不重试，不保留失败会话', () => {
+  // 页面去掉 Rhai 固定包装后，据此前缀切到网页登录引导。
+  const challenge = /^(?:Runtime error: )?论坛要求网页验证/;
+  const cases = [
+    ['forbidden', challenge], ['wait', challenge], ['header', challenge], ['challenge', challenge], ['captcha', challenge],
+    ['limit', /登录过于频繁/], ['incorrect', /用户名或密码错误/],
+    ['expired', /未确认登录/], ['network', /模拟传输失败/],
+  ];
+  const a = run('errors', cases.flatMap(([name]) => [signin(name), {op:'status'}]));
+  cases.forEach(([name, reason], i) => {
+    assert.match(a[2*i].error, reason, name);
+    assert.deepEqual(a[2*i+1], guest, name);
+  });
+  assert.equal(calls('errors'), 'POST\n'.repeat(cases.length));
+  assert.equal(readFileSync(join(tmp,'errors','session.txt'),'utf8'), '');
+  assert.doesNotMatch(JSON.stringify(a), /fixture|PassWord|pass_hash/);
+});
+
+test('网页登录声明：只允许固定论坛和 E 站来源，不允许请求方覆盖会话和字段', () => {
+  const forum = 'https://forums.e-hentai.org/index.php';
+  const expected = {
+    action:'web_login', url:forum+'?act=Login&CODE=00', session:'forum', cookie_url:forum,
+    required_cookies:['ipb_member_id','ipb_pass_hash'], allowed_origins:['https://forums.e-hentai.org','https://e-hentai.org'],
+  };
+  const a = run('web', [
+    {op:'web_login',url:'https://elsewhere.invalid',session:'attack',required_cookies:['x'],allowed_origins:['*']},
+    {op:'web_login',proxy:'direct'}, {op:'status'}, {op:'web_login',cookie},
+  ],'main.rhai');
+  assert.deepEqual(a[0], [expected]);
+  assert.deepEqual(a[1], [{...expected,proxy:'direct'}]);
+  assert.deepEqual(a[2], guest);
+  assert.match(a[3].error, /请先退出/);
+});
+
+test('原生网页登录：检查版本戳，合成持久会话跨进程恢复，退出后保持游客状态', () => {
+  // 不模拟 Rhai 动作或会话存储，仅以测试数据代替人工在 WebView2 中的输入。
+  // 新进程和独立根目录同时验证 DPAPI 读回、插件隔离和退出落盘。
+  const login = {op:'web_login'}, status = {op:'status'};
+  const a = run('persistent', [status,login,status,login], 'main.rhai', 'commit-login');
+  assert.deepEqual(a[0],guest);
+  assert.equal(a[1][0].action,'web_login');
+  assert.deepEqual(a[2],member);
+  assert.match(a[3].error,/请先退出/);
+  assert.deepEqual(run('isolated',[status],'main.rhai'), [guest]);
+  assert.deepEqual(run('persistent',[status,{op:'logout'},status],'main.rhai'),[member,guest,guest]);
+  assert.deepEqual(run('persistent',[status],'main.rhai'),[guest]);
+});
+
+test('拒绝占位论坛凭据，Ex 失效不影响 E 站会话', () => {
+  const a = run('cookies', [
+    ...['0', 'deleted', 'null', 'undefined', ''].map(h => ({op:'status',cookie:'ipb_member_id=314; ipb_pass_hash='+h})),
+    {op:'status', cookie:'ipb_member_id=00; ipb_pass_hash=test'},
+    ...['mystery', 'deleted', 'null', '0'].map(v => ({op:'status', cookie:'ipb_member_id=314; ipb_pass_hash=test; igneous='+v})),
+  ]);
+  a.slice(0,6).forEach(row => assert.match(row.error,/有效/));
+  a.slice(6).forEach(row => assert.deepEqual(row, member));
+});
+
+test('拒绝路径穿越、错误书页、任意站点、越权发帖与不安全的跳转', () => {
+  const a = run('invalid', [
+    {op:'remove', prefix:'eh-123-0123/../xy'},
+    {op:'clear', keep:['../book']},
+    {op:'download', ...page, url:url(2)},
+    {op:'text', url:'https://e-hentai.org@attacker.example/'},
+    {op:'text', url:'https://e-hentai.org/g/123/%2e%2e/'},
+    {op:'text', url:'https://e-hentai.org/home.php', form:{reset:1},cookie},
+    {op:'text', url:url(1)},
+    {op:'download', ...page, page:5, url:url(5)},
+    {op:'download', ...page, page:6, url:url(6)},
+    {op:'thumb', nonce:'a'.repeat(32), url:'https://ehgt.org.attacker.example/first.gif?x=1&y=2'},
+    {op:'login',username:'',password:'example'},
+  ]);
+  const errors = [/画廊标识/,/保留列表/,/不符/,/端口/,/站点接口/,/表单/,/站点接口/,/配额/,/图源/,/图源/,/请填写论坛用户名/];
+  a.forEach((r, i) => assert.match(r.error, errors[i]));
+});
+
+test('评分和收藏用原生请求，剔除 API 密钥和私人 Tracker 链接', () => {
+  const referer = 'https://e-hentai.org/g/123/abcdef1234/';
+  const base = {op:'text', cookie, referer};
+  const a = run('session', [
+    {...base, url:referer},
+    {...base, url:'https://api.e-hentai.org/api.php', json:{method:'rategallery', gid:123, token:'abcdef1234', rating:8}},
+    {...base, url:'https://e-hentai.org/gallerypopups.php', form:{favcat:3, favnote:'', update:1}},
+    {...base, url:'https://e-hentai.org/gallerytorrents.php'},
+  ]);
+  assert.deepEqual(a[0], [{data:'<p>春</p>'}]);
+  assert.deepEqual(a[1], [{data:'{"rating_cnt":4}'}]);
+  assert.deepEqual(a[2], [{data:'<p id="favorite-saved">ok</p>'}]);
+  assert.deepEqual(JSON.parse(a[3][0].data), [{hash:'0011223344556677889900112233445566778899',title:'春'}]);
+});
+
+test('图片解析、换线、原图跳转、已缓存页复用与本地/混排图集顺序', () => {
+  const download = {op:'download', ...page, url:url(1), cookie};
+  const gallery = {op:'gallery', ...page, title:'春', count:2, start:1, page:2, proxy:'direct'};
+  const a = run('read', [
+    download, {...download, url:''}, {...download, original:true}, {...download,page:7,url:url(7),retry:true},
+    {op:'chunk', ...page, offset:2}, {op:'scan', prefix}, {op:'scan', prefix, original:true},
+    {...gallery, urls:['',url(2)]}, {...download,page:2,url:url(2)}, {...gallery,urls:[]},
+    {...gallery,start:3,page:4,urls:[url(3),url(4)]},
+    {op:'clear', keep:[prefix]}, {op:'scan', prefix}, {op:'remove', prefix}, {op:'scan', prefix},
+  ]);
+  for (const i of [0,1,2,3,8]) assert.deepEqual(a[i], [{data:{size:12}}]);
+  assert.deepEqual(a[4], [{data:{size:12, offset:2, base64:Buffer.from('F89a012345').toString('base64'), mime:'image/gif'}}]);
+  assert.deepEqual(a[5], [{data:[1,7]}]);
+  assert.deepEqual(a[6], [{data:[1]}]);
+  assert.deepEqual(a[7], [{online:2, title:'春', page:2}, {data:{start:1,count:2,page:2}}]);
+  assert.equal(a[9][0].page, 2);
+  assert.deepEqual(a[9][0].local.map(p => p.split(/[\\/]/).at(-1)), ['1.gif','2.gif']);
+  assert.deepEqual(a[10], [{online:2, title:'春', page:2}, {data:{start:3,count:2,page:4}}]);
+  assert.deepEqual(a[12], [{data:[1,2,7]}]);
+  assert.deepEqual(a[14], [{data:[]}]);
+});
+
+test('缩略图无个人凭据、不保留临时响应；对 200 错误页也做格式检查', () => {
+  const req = {op:'thumb',nonce:'a'.repeat(32),cookie};
+  const a = run('thumbs', [
+    {...req,url:'https://ehgt.org/first.gif?x=1&y=2'}, {...req,url:'https://s.exhentai.org/bad'},
+  ]);
+  assert.equal(a[0][0].data.mime, 'image/gif');
+  assert.match(a[1].error, /缩略图/);
+  assert.deepEqual(readdirSync(join(tmp, 'thumbs', 'previews')), []);
+});
+
+test('单页换线：坏图可替换，下载失败保留上一版，不影响相邻页', () => {
+  const dir = join(tmp, 'retry', 'pages', prefix, 'normal');
+  mkdirSync(dir, {recursive:true});
+  for (const name of ['1.gif', '8.jpg', '9.gif']) writeFileSync(join(dir, name), 'GIF89a-invalid');
+  const retry = {op:'download', ...page, retry:true, url:url(1)};
+  const a = run('retry', [
+    retry, {op:'scan', prefix}, {op:'chunk', ...page, offset:0},
+    {...retry, page:8, url:url(8)}, {op:'scan', prefix}, retry,
+  ]);
+  assert.deepEqual(a[0], [{data:{size:12}}]);
+  assert.deepEqual(a[1], [{data:[1,8,9]}]);
+  assert.equal(a[2][0].data.size, 12);
+  assert.match(a[3].error, /有效图片/);
+  assert.deepEqual(a[4], a[1]);
+  assert.deepEqual(a[5], a[0]);
+  assert.equal(readFileSync(join(dir, '1.gif'), 'utf8'), 'GIF89a012345');
+  for (const name of ['8.jpg', '9.gif']) assert.equal(readFileSync(join(dir, name), 'utf8'), 'GIF89a-invalid');
+});
+
+test('多格式缓存分块续读，不误删登录资料或普通文件', () => {
+  const dir = join(tmp, 'cache', 'pages', ex, 'normal');
+  mkdirSync(dir, {recursive:true});
+  const data = Buffer.alloc(1048577);
+  data.write('RIFF0000WEBP');
+  writeFileSync(join(dir, '9.webp'), data);
+  writeFileSync(join(dir, '10.png'), Buffer.from('iVBORw0KGgoAAAAN','base64'));
+  writeFileSync(join(dir, '11.jpg'), Buffer.from('/9j/4AAQSkZJRgAB','base64'));
+  writeFileSync(join(dir, '12.jpg'), '<p>登录验证</p>');
+  writeFileSync(join(tmp, 'cache', 'pages', 'keep.txt'), 'keep');
+  const a = run('cache', [
+    {op:'scan', prefix:ex}, {op:'chunk', prefix:ex, page:9, offset:1048576},
+    {op:'clear', keep:[]}, {op:'scan', prefix:ex},
+  ]);
+  assert.deepEqual(a[0], [{data:[9,10,11]}]);
+  assert.deepEqual(a[1], [{data:{size:data.length, offset:1048576, base64:'AA==', mime:'image/webp'}}]);
+  assert.deepEqual(a[3], [{data:[]}]);
+  assert.deepEqual(readdirSync(join(tmp, 'cache', 'pages')), ['keep.txt']);
+});
+
+test('跨账号的写操作不提交，自动淘汰仅作用于指定书目、画质和页码', () => {
+  const base = join(tmp, 'evict', 'pages', prefix);
+  for (const quality of ['normal','original']) {
+    const dir=join(base,quality);
+    mkdirSync(dir,{recursive:true});
+    for(const file of ['1.gif','2.r.gif'])writeFileSync(join(dir,file),'GIF89a012345');
+  }
+  const out=run('evict',[
+    {op:'text',cookie,member:'999',url:'https://e-hentai.org/gallerypopups.php',form:{favcat:4}},
+    {op:'evict',items:[{...page,page:2}]},
+    {op:'scan',prefix},{op:'scan',prefix,original:true}
+  ]);
+  assert.match(out[0].error,/账号已改变/);
+  assert.deepEqual(out[2],[{data:[1]}]);
+  assert.deepEqual(out[3],[{data:[1,2]}]);
+});

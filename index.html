@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>ASV-Hentai</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="reader.css" />
+    <script src="boot.js"></script>
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <div id="shell" hidden>
+      <aside id="rail"></aside>
+      <div id="desk">
+        <header id="toolbar"></header>
+        <main id="page" tabindex="-1"></main>
+      </div>
+    </div>
+    <div id="reader" hidden></div>
+    <dialog id="dialog" aria-labelledby="modal-title"></dialog>
+    <div id="notice" role="status" aria-live="polite"></div>
+  </body>
+</html>

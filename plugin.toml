@@ -1,0 +1,20 @@
+api = 2
+id = "asako-ehentai"
+name = "ASV-Hentai"
+version = "1.2.0"
+author = "AsaMisogi"
+description = "在 AsakoView 浏览 E-Hentai / ExHentai 画廊。支持分类、标签搜索、漫画阅读、原生图集、收藏与离线下载。1.4.0+ 支持网页登录和自动保存会话。仅限成人。"
+context = "metadata"
+entry = "main.rhai"
+launcher = "view:library"
+icon = "M3 4H12L14 6H21V20H14L12 18H3ZM12 4V18M6 8H9M6 11H9M15 10H18M15 13H18"
+
+[[views]]
+id = "library"
+title = "ASV-Hentai"
+location = "tab"
+page = "index.html"
+handler = "handle"
+
+[gallery_provider]
+resolve = "resolve_native"
