@@ -61,8 +61,8 @@ const feeds = {
   popular: ['热门', 'fire'],
   toplist: ['排行榜', 'rank'],
   watched: ['关注更新', 'watch'],
-  favorites: ['云端收藏', 'cloud'],
-  shelf: ['我的收藏', 'heart'],
+  favorites: ['云端收藏', 'heart'],
+  shelf: ['旧版收藏记录', 'history'],
   history: ['阅读历史', 'history'],
   marks: ['书签', 'mark'],
   downloads: ['下载管理', 'down'],
@@ -152,7 +152,7 @@ function brand() {
   return h(
     'div',
     'brand',
-    h('div', 'logo', icon('book', 21)),
+    h('div', 'logo', icon('eh', 24)),
     h('div', 'identity', h('strong', '', 'ASV-Hentai'), h('small', 'muted', names[current()])),
   );
 }
@@ -191,7 +191,8 @@ function navigation() {
   const add = (ids) =>
     ids.forEach((id) => {
       const [name, symbol] = feeds[id];
-      const b = btn(name, symbol, () => go(path(id)), here.feed === id && !here.query ? 'active' : '');
+      const active = here.feed === id && (!here.query || id === 'favorites');
+      const b = btn(name, symbol, () => go(path(id)), active ? 'active' : '');
       if (id === 'downloads') {
         const total = tasks.queue.length + Number(!!tasks.active);
         b.append(h('span', 'badge', total || ''));
@@ -200,7 +201,7 @@ function navigation() {
     });
   add(['home', 'popular', 'toplist', 'watched', 'favorites']);
   list.append(h('p', 'section-label', '我的书架'));
-  add(['shelf', 'history', 'marks', 'downloads', 'tags']);
+  add(['history', 'marks', 'downloads', 'tags']);
   list.append(
     btn('搜索历史', 'search', () => searchHub()),
     btn('标签收藏', 'pin', () => searchHub('tags')),
@@ -800,9 +801,27 @@ function paintGallery(r, heading, tools, body, signal) {
     hydrate(missing, api(r.site), signal, update).catch(() => {
       if (!signal.aborted) update([...pending], new Map());
     });
+  if (favorites) {
+    // 按站点原始顺序计算新位置，移动已有节点，不触发全页重绘、封面重取或标签重查。
+    // rows 不含屏蔽项；尚在核对的占位卡也跟着移动，异步结果仍替换原来的节点。
+    const loaded = new Map(items.map((b) => [b.gid, b]));
+    const reorder = () => {
+      for (const b of favoriteItems(r, loaded)) {
+        const tile = rows.get(b);
+        if (!tile) continue;
+        const date = tile.querySelector('.by:not(.ellipsis)');
+        if (date) date.textContent = text(favoriteDate(b, record(b)), b.uploader);
+        cards.append(tile);
+      }
+      page.scrollTop = 0;
+    };
+    favoriteTools(r, tools, { go, draw, stack, signal, reorder });
+  }
 }
 function detailTitle() {
-  return here.book ? '画廊详情' : here.query ? '搜索结果' : feeds[here.feed][0];
+  if (here.book) return '画廊详情';
+  if (here.query) return here.feed === 'favorites' ? '云端收藏 · 搜索结果' : '搜索结果';
+  return feeds[here.feed][0];
 }
 async function draw() {
   const signal = resetScope(),
@@ -906,7 +925,6 @@ function feedTools(r, heading, tools) {
         btn(v, null, () => go({ ...path('toplist'), range: k }), k === (r.range || 'day') ? 'active' : ''),
       ),
     );
-  if (r.feed === 'favorites') favoriteTools(r, tools, { go, draw, stack });
 }
 function galleryList(items) {
   return h('div', 'cards ' + prefs.view, ...items.map(galleryTile));
@@ -915,7 +933,7 @@ function galleryTile(item) {
   const r = record(item),
     art = cover(item);
   if (item.pages) art.append(h('span', 'pages', item.pages + ' 页'));
-  if (r.shelf) art.append(h('span', 'flag', icon('heart', 14)));
+  favoriteFlag(art, item);
   if (r.page && item.pages) {
     const read = h('i', 'progress');
     read.style.width = (100 * r.page) / item.pages + '%';
@@ -941,7 +959,7 @@ function galleryTile(item) {
   b.onclick = () => details(item, r.job?.done === item.pages && here.feed === 'shelf');
   b.oncontextmenu = (e) => {
     e.preventDefault();
-    bookMenu(item);
+    bookMenu(item, art);
   };
   return b;
 }
@@ -1001,7 +1019,7 @@ function blockPanel() {
       tabs,
       hint,
       editor,
-      check('也过滤本地收藏、历史和书签', draft.blockLocal, (v) => (draft.blockLocal = v)),
+      check('也过滤历史、书签和旧版记录', draft.blockLocal, (v) => (draft.blockLocal = v)),
       h('small', 'muted', '命中任意一条即隐藏，不删除数据。下载管理不受影响。'),
     ),
     [btn('取消', null, dismiss), btn('保存规则', 'tick', save, 'primary')],
@@ -1033,7 +1051,7 @@ function ruleButton(key, value, label) {
     'option',
   );
 }
-function bookMenu(b) {
+function bookMenu(b, art) {
   modal(
     '画廊操作',
     h(
@@ -1049,7 +1067,7 @@ function bookMenu(b) {
         },
         'option',
       ),
-      btn(record(b).shelf ? '管理收藏' : '加入我的收藏', 'heart', () => shelve(b), 'option'),
+      favoriteButton(b, art),
       ruleButton('blockedIds', b.gid, '此画廊'),
       b.uploader && ruleButton('blockedUploaders', b.uploader, '此上传者'),
       btn('复制画廊链接', 'link', () => copy(galleryURL(b.site, b)), 'option'),
@@ -1064,40 +1082,6 @@ async function copy(value) {
   });
 }
 
-// 收藏夹以名称分组。不强依赖联网，离线历史和书签都保留定位信息。
-function shelve(item) {
-  const rec = record(item),
-    field = input('输入分组名称', rec.shelf || '默认收藏');
-  field.maxLength = 32;
-  const groups = [
-    ...new Set([
-      '默认收藏',
-      ...allBooks()
-        .map((b) => b.shelf)
-        .filter(Boolean),
-    ]),
-  ];
-  const save = (name) => {
-    patchBook(item, { shelf: name, added: name ? Date.now() : null });
-    dismiss();
-    draw();
-    toast(name ? '已加入「' + name + '」' : '已移出我的收藏');
-  };
-  modal(
-    '我的收藏',
-    h(
-      'div',
-      'stack',
-      h('strong', '', titleOf(item)),
-      field,
-      buttons(...groups.map((g) => btn(g, null, () => (field.value = g), 'outline'))),
-    ),
-    [
-      rec.shelf && btn('移出收藏', 'trash', () => save(null), 'danger'),
-      btn('保存', 'tick', () => save(field.value.trim() || '默认收藏'), 'primary'),
-    ],
-  );
-}
 function renderLocal(r, head, tools, body) {
   const key = { history: 'seen', shelf: 'shelf', downloads: 'job', marks: 'marks' }[r.feed];
   let list = allBooks().filter((x) => (key === 'marks' ? x.marks?.length : x[key]));
@@ -1109,19 +1093,12 @@ function renderLocal(r, head, tools, body) {
       tools.append(btn('已屏蔽 ' + (before - list.length) + ' 项', 'blind', blockPanel, 'link'));
   }
   head.append(h('span', 'count', list.length));
-  const sort = get('shelfSort', { by: 'added', asc: false });
-  const when = (x) => (key === 'shelf' ? x[sort.by] : key === 'job' ? x.job.since : x.seen);
-  // 先排序再按组过滤，未读项在两个方向下都靠后。
-  list.sort((a, b) => {
-    const t1 = when(a),
-      t2 = when(b);
-    if (!t1 || !t2) return Number(!!t2) - Number(!!t1);
-    return (key === 'shelf' && sort.asc ? 1 : -1) * (t1 - t2);
-  });
+  const when = (x) => (key === 'shelf' ? x.added : key === 'job' ? x.job.since : x.seen);
+  list.sort((a, b) => (when(b) || 0) - (when(a) || 0));
   if (!list.length) {
     const instructions = {
       history: '开始阅读后，进度会保存在这里。',
-      shelf: '在详情页选择「收藏」，按你喜欢的方式分组。',
+      shelf: '没有可显示的旧版记录，请检查屏蔽规则。',
       downloads: '在画廊详情中下载整本，断网后也能阅读。',
       marks: '在阅读中按 B 给当前页加书签。',
     };
@@ -1163,23 +1140,8 @@ function renderLocal(r, head, tools, body) {
     tools.append(h('small', 'muted', '切换标签时暂停新请求，返回后继续。重开扩展可手动续传。'));
   }
   if (key === 'shelf') {
-    const change = (patch) => {
-      put('shelfSort', { ...sort, ...patch });
-      r.scroll = 0;
-      draw();
-    };
-    const order = select({ added: '收藏日期', seen: '阅读日期' }, sort.by, (by) => change({ by }));
-    order.setAttribute('aria-label', '本地收藏排序');
-    head.append(
-      h('div', 'spacer'),
-      order,
-      btn(
-        sort.asc ? '升序' : '降序',
-        'arrow',
-        () => change({ asc: !sort.asc }),
-        'outline ' + (sort.asc ? 'asc' : 'desc'),
-      ),
-    );
+    // 旧版分组仅用于找回书目；不把本机记录当作已收藏，也不擅自写入账号。
+    tools.append(h('small', 'muted', '旧记录不会自动上传。想保存到云端，请在画廊详情中点「收藏」。'));
     const groups = [...new Set(list.map((v) => v.shelf))];
     if (!groups.includes(r.group)) r.group = null;
     for (const g of [null, ...groups])
@@ -1545,7 +1507,6 @@ async function drawDetail(r, signal) {
     },
     { signal },
   );
-  const fav = btn(rec.shelf ? '已收藏' : '收藏', 'heart', () => shelve(b), rec.shelf ? 'active' : 'outline');
   const header = h(
     'div',
     'synopsis',
@@ -1559,12 +1520,12 @@ async function drawDetail(r, signal) {
       info('页数', b.pages),
       b.size && info('文件大小', b.size),
       b.rating > 0 && info('评分', text(b.rating.toFixed(2), b.ratingCount && b.ratingCount + ' 人')),
-      b.favoriteCount != null && info('收藏', b.favoriteCount),
+      b.favoriteCount != null && info('收藏人数', b.favoriteCount),
     ),
     buttons(
       main,
       nativeOpen,
-      fav,
+      favoriteButton(b),
       downloadButton(b),
       btn('', 'more', () => moreActions(b), 'outline', '更多操作'),
     ),
@@ -1588,7 +1549,6 @@ async function drawDetail(r, signal) {
     'details',
     h('div', 'summary', art, header),
     buttons(
-      btn(b.favcat == null ? '云端收藏' : b.favName || '已收藏到云端', 'cloud', () => favorite(b), 'link'),
       btn('复制链接', 'link', () => copy(galleryURL(b.site, b)), 'link'),
       r.offline &&
         btn(
@@ -1718,13 +1678,53 @@ function requireLogin(action) {
   if (!me.loggedIn) return account();
   return action();
 }
-function favorite(b) {
+// 收藏列表有些版式不标注具体分组，但其中的每一项都属于当前账号。
+// 历史、离线书目与旧版分组都不是收藏凭据，不能据此点亮心形。
+function isFavorite(b) {
+  return me.loggedIn && (b.favcat != null || (!here.book && here.feed === 'favorites'));
+}
+function favoriteFlag(art, b) {
+  art.querySelector('.flag')?.remove();
+  // 收藏夹里的每一本都已收藏，不用相同的图标遮住所有封面。
+  if (here.feed !== 'favorites' && isFavorite(b)) art.append(h('span', 'flag', icon('heart', 14)));
+}
+function favoriteButton(b, art) {
+  const saved = isFavorite(b);
+  const style = art ? 'option' : saved ? 'active' : 'outline';
+  const button = btn(saved ? '已收藏' : '收藏', 'heart', () => favorite(b, art), 'cloud-favorite ' + style);
+  button.setAttribute('aria-pressed', String(saved));
+  button.title = saved ? text('管理云端收藏', b.favName) : '加入云端收藏';
+  return button;
+}
+// 同一画廊可能同时出现在搜索、关注更新与详情的返回栈中。只在内存中同步
+// 站点已确认的状态，不复制备注、持久化分组，或让每张卡片各发一次查询。
+function syncFavorite(b, { favcat, favNames }, art) {
+  const favName = favcat == null ? '' : favNames[favcat] || '收藏夹 ' + favcat;
+  const same = (item) => item?.gid === b.gid && item.token === b.token;
+  const sync = (item) => {
+    if (same(item)) Object.assign(item, { favcat, favName });
+  };
+  sync(b);
+  for (const r of [here, ...stack]) {
+    if (r.book) {
+      sync(r.book);
+      sync(r.data);
+    } else r.data?.items?.forEach(sync);
+  }
+  // 保留跳页输入、预览图、滚动位置和正在补全的卡片，只替换收藏控件。
+  if (same(here.data)) $('#page .synopsis .cloud-favorite')?.replaceWith(favoriteButton(here.data));
+  if (art?.isConnected) favoriteFlag(art, b);
+}
+function favorite(b, art) {
   requireLogin(async () => {
+    const owner = me;
     const service = api(b.site);
     const signal = modal('云端收藏', spin('读取收藏夹…'));
     try {
       const info = await service.favoriteInfo(b, signal);
       if (signal.aborted) return;
+      // 也处理从网页版改过分组、打开后没有再按保存的情况。
+      syncFavorite(b, info, art);
       const names = Object.fromEntries(
         Array.from({ length: 10 }, (_, i) => [i, info.favNames[i] || '收藏夹 ' + i]),
       );
@@ -1740,14 +1740,20 @@ function favorite(b) {
         const expected = cat === -1 ? null : cat;
         try {
           await service.favorite(b, cat, note.value);
-          for (const r of stack) if (r.feed === 'favorites') delete r.data;
+          if (me !== owner) return;
+          // 已提交的操作即使关了弹窗也要回读；不将上次的分组作为站点回执。
+          if (!isManual()) put('favorite-change', crypto.randomUUID());
+          for (const r of stack) if (!r.book && r.feed === 'favorites') delete r.data;
+          const saved = await service.favoriteInfo({ ...b, favcat: null });
+          if (me !== owner) return;
+          syncFavorite(b, saved, art);
+          if (!here.book && here.feed === 'favorites') {
+            here.scroll = page.scrollTop;
+            delete here.data;
+            if (!stopReading) draw();
+          }
           if (pending.aborted) return;
-          const saved = await service.favoriteInfo({ ...b, favcat: null }, pending);
-          if (pending.aborted) return;
-          b.favcat = saved.favcat;
-          b.favName = names[saved.favcat] || '';
           dismiss();
-          draw();
           toast(
             saved.favcat !== expected
               ? '收藏状态与预期不同，请重新检查收藏夹。'
@@ -1759,7 +1765,7 @@ function favorite(b) {
           if (pending.aborted) return;
           modal('未能确认收藏状态', h('p', 'muted', errorText(e)), [
             btn('关闭', null, dismiss),
-            btn('重新查看', 'refresh', () => favorite(b), 'primary'),
+            btn('重新查看', 'refresh', () => favorite(b, art), 'primary'),
           ]);
         }
       };
@@ -2029,6 +2035,7 @@ function setSession(result, raw = '') {
   sessionCookie(raw, result.member);
   me = result;
   stack = [];
+  if (here?.book) here.book = summary(here.book);
   if (!raw) put('session-change', crypto.randomUUID());
 }
 function logout() {
@@ -2038,7 +2045,7 @@ function logout() {
     '清除会话',
     async () => {
       setSession(await invoke({ op: 'logout' }));
-      go(path('shelf'), true);
+      go(path('history'), true);
     },
   );
 }
@@ -2329,7 +2336,6 @@ function settings() {
           popular: '热门',
           favorites: '云端收藏',
           watched: '关注更新',
-          shelf: '我的收藏',
           history: '阅读历史',
           downloads: '下载管理',
         }),
@@ -2356,6 +2362,16 @@ function settings() {
       '隐私与存储',
       flag('history', '记录阅读与搜索历史'),
       flag('hidden', '隐藏封面和预览图'),
+      allBooks().some((r) => r.shelf) &&
+        btn(
+          '查看旧版收藏记录',
+          'history',
+          () => {
+            dismiss();
+            go(path('shelf'));
+          },
+          'option',
+        ),
       row(
         '在线阅读缓存',
         opt('cacheMB', { 256: '256 MB', 512: '512 MB', 1024: '1 GB', 2048: '2 GB', 4096: '4 GB' }),
@@ -2382,7 +2398,7 @@ function settings() {
     '设置',
     content,
     [
-      h('small', 'muted', 'ASV-Hentai 1.4.0 · 推荐 AsakoView 1.5.1+'),
+      h('small', 'muted', 'ASV-Hentai 1.4.1 · 推荐 AsakoView 1.5.1+'),
       h('div', 'spacer'),
       btn('完成', 'tick', dismiss, 'primary'),
     ],
@@ -2433,6 +2449,20 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 window.addEventListener('storage', async (e) => {
   if (e.key === 'shiori.1.quick' && here) navigation();
+  // 同账号的其他标签页只接收变更通知。重新从各自的登录会话取数据，
+  // 不经 localStorage 传递画廊、分组、备注或会员号，临时会话独立。
+  if (e.key === 'shiori.1.favorite-change' && here && me.loggedIn && !isManual()) {
+    invalidateCatalog();
+    for (const r of [here, ...stack]) {
+      if (r.book) r.book = summary(r.book);
+      if (r.book || !local(r.feed)) delete r.data;
+    }
+    if (!stopReading && (here.book || !local(here.feed))) {
+      here.scroll = page.scrollTop;
+      draw();
+    }
+    return;
+  }
   if (e.key === 'shiori.1.prefs' && here) {
     // 不接管另一窗口的站点和滚动状态。只让“全局”规则与历史隐私立即同步。
     const saved = get('prefs', {});
@@ -2462,7 +2492,7 @@ window.addEventListener('storage', async (e) => {
   }
   stack = [];
   me = {};
-  go(path('shelf'), true);
+  go(path('history'), true);
   await attempt(async () => {
     me = await invoke({ op: 'status' });
     sessionCookie('', me.member);
@@ -2486,6 +2516,8 @@ if (!context) {
     sessionCookie('', me.member);
   });
   const launch = parseGalleryURL(context.launch?.url);
+  // 旧版的「打开时显示我的收藏」改指当前账号，不改写书目和分组。
+  if (prefs.start === 'shelf') configure({ start: 'favorites' });
   // 启动链接优先；普通打开直接恢复用户选定的起始页与默认分类。
   shell.hidden = false;
   if (launch) {

@@ -131,6 +131,54 @@ test('拒绝占位论坛凭据，Ex 失效不影响 E 站会话', () => {
   a.slice(6).forEach(row => assert.deepEqual(row, member));
 });
 
+const favorites = {op:'text',url:'https://e-hentai.org/favorites.php',member:'314',captureSession:true};
+const sorted = {...favorites,url:favorites.url+'?inline_set=fs_f&favcat=0&f_search=a%26b+%E6%98%A5'};
+const log = dir => readFileSync(join(tmp,dir,'favorites.log'),'utf8').trim().split('\n');
+const data = value => [{data:value}];
+
+test('收藏排序的 302：只提交一次设置，立即使用更新的同源偏好并保留分组和搜索', () => {
+  const ex = {...favorites,url:'https://exhentai.org/favorites.php'};
+  const a = run('pref', [
+    signin('success'), {...sorted,capture_session:'forum',session:'outside'}, favorites, ex,
+    {...ex,url:ex.url+'?inline_set=fs_p'}, favorites, ex, {op:'status'},
+    {...favorites,url:'https://e-hentai.org/g/123/abcdef1234/'},
+    {op:'logout'}, signin('success'), favorites, ex,
+  ]);
+  assert.deepEqual(a, [
+    member,data('filtered'),data('sorted'),data('default'),data('sorted'),data('sorted'),data('sorted'),member,
+    data('<p>春</p>'),guest,member,data('default'),data('default'),
+  ]);
+  assert.deepEqual(log('pref'),Array(10).fill('capture'));
+  assert.doesNotMatch(JSON.stringify(a),/fixtureOnly|intruder|ipb_|sk=|sp=|uconfig=/);
+});
+
+test('旧宿主、游客、手动 Cookie 均不读写偏好会话，也不能指定捕获名称', () => {
+  const a = run('plain', [
+    {...favorites,member:''}, signin('success'), sorted,
+    {...sorted,captureSession:undefined}, {...favorites,captureSession:false},
+    {...favorites,captureSession:'forum'}, {...favorites,cookie:cookie+'; sp=manual'},
+    {...favorites,cookie:'igneous=manual'}, favorites,
+  ]);
+  assert.deepEqual(a, [
+    data('default'),member,data('filtered'),data('filtered'),data('default'),
+    data('default'),data('manual'),data('default'),data('sorted'),
+  ]);
+  assert.deepEqual(log('plain'),['plain','capture','capture','plain','plain','plain','plain','plain','plain','capture']);
+});
+
+test('排序跳转不得换站或改路径；换号后不带入旧偏好，不继续旧请求', () => {
+  const change = word => ({...favorites,url:favorites.url+'?f_search='+word+'&inline_set=fs_p'});
+  const a = run('switch', [
+    signin('success'),change('foreign'),change('other'),change('switch'),favorites,{...favorites,member:'789'},
+  ]);
+  assert.match(a[1].error,/跳转/);
+  assert.match(a[2].error,/排序跳转/);
+  assert.match(a[3].error,/账号已改变/);
+  assert.match(a[4].error,/账号已改变/);
+  assert.deepEqual(a[5],data('default'));
+  assert.deepEqual(log('switch'),Array(4).fill('capture'));
+});
+
 test('拒绝路径穿越、错误书页、任意站点、越权发帖与不安全的跳转', () => {
   const a = run('invalid', [
     {op:'remove', prefix:'eh-123-0123/../xy'},

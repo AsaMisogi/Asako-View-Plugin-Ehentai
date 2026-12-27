@@ -70,10 +70,11 @@ test('仅独立切换地址支持站点两种排序，普通查询和翻页不�
   assert.equal(feedURL('eh', { feed, url: '?next=12-34&inline_set=fs_f' }).search, '?next=12-34');
 });
 
-test('确认更改后只提交一次，按原搜索重新核对，清掉旧游标；失败不重放或覆盖本机排序', async () => {
+test('使用跳转落地页，不再二次查询；保留搜索、清掉本站旧游标，失败不重放或覆盖本机排序', async () => {
   const requests = [];
   let response = 'Favorited Time';
-  const service = new Site('eh', async ({ url }) => {
+  const service = new Site('eh', async ({ url, referer }) => {
+    assert.equal(referer, feedURL('eh', first).href);
     requests.push(new URL(url));
     return `<div class="searchnav"><select><option selected>${response}</option></select></div>
       <table class="itg"></table>`;
@@ -81,6 +82,7 @@ test('确认更改后只提交一次，按原搜索重新核对，清掉旧游�
   const first = { feed, site: 'eh', favcat: '0', query: 'title:"海"' };
   const stack = [
     { ...first, data: { favoriteOrder: 'posted' }, url: '?next=42-21', scroll: 130 },
+    { ...first, site: 'ex', data: {}, url: '?next=4' },
     { feed: 'home', data: {}, url: '?next=1' },
   ];
   await assert.rejects(applyFavoriteOrder(first, 'favorited', service, AbortSignal.abort(), stack), {
@@ -92,17 +94,40 @@ test('确认更改后只提交一次，按原搜索重新核对，清掉旧游�
   assert.equal(data.favoriteOrder, 'favorited');
   assert.deepEqual(stack, [
     { ...first, scroll: 0 },
+    { ...first, site: 'ex', data: {}, url: '?next=4' },
     { feed: 'home', data: {}, url: '?next=1' },
   ]);
   assert.deepEqual(
     requests.map((url) => Object.fromEntries(url.searchParams)),
-    [{ inline_set: 'fs_f' }, { f_search: first.query, favcat: '0' }]
+    [{ inline_set: 'fs_f', f_search: first.query, favcat: '0' }],
   );
   response = 'Published Time';
   sort('seen', true);
-  await assert.rejects(applyFavoriteOrder(first, 'favorited', service, signal, stack), /未返回/);
-  assert.equal(requests.length, 4);
+  await assert.rejects(applyFavoriteOrder(first, 'favorited', service, signal, stack), /站点没有切换/);
+  assert.equal(requests.length, 2);
   assert.equal(controls(route({ ...data, items: [] })).querySelector('.active').textContent, '阅读日期');
+});
+
+test('排序下拉框使用默认首项或缩写；不把版式选择器的 p 当成发布日期', async () => {
+  const parse = async (markup) =>
+    (
+      await new Site(
+        'eh',
+        async () =>
+          '<div class="searchnav"><select><option value="p" selected>Minimal+</option></select>' +
+          markup +
+          '</div><table class="itg"></table>',
+      ).list({ feed })
+    ).favoriteOrder;
+  assert.equal(await parse(''), null);
+  assert.equal(
+    await parse('<select><option>Favorited Time</option><option>Published Time</option></select>'),
+    'favorited',
+  );
+  assert.equal(
+    await parse('<select onchange="inline_set=fs_"><option selected value="f">收藏时间</option></select>'),
+    'favorited',
+  );
 });
 
 test('按收藏日期直接采用云端顺序，升序不改缓存；站点换序后不把发布顺序冒充收藏顺序', () => {
@@ -174,7 +199,7 @@ test('从中间向后再向前合并，交界重复项只留一份，再跨页�
   };
   const pages = [];
   const merged = await mergeFavorites(r, service, new AbortController().signal, (m) =>
-    pages.push(m.pagesLoaded)
+    pages.push(m.pagesLoaded),
   );
   assert.deepEqual(pages, [2, 3]);
   assert.deepEqual(ids(r.data.items), [3, 4]);
@@ -207,15 +232,15 @@ test('单批至多五页、列表至多二十页；取消、重复游标和站�
   assert.equal(last.next, '8');
   await assert.rejects(
     merge(r, { list: async () => ({ items: [book(2)], next: '2', favoriteOrder: 'favorited' }) }),
-    /重复/
+    /重复/,
   );
   await assert.rejects(
     merge(r, { list: async () => ({ items: [book(2)], favoriteOrder: 'posted' }) }),
-    /排序已变化/
+    /排序已变化/,
   );
   await assert.rejects(
     merge(r, service, () => controller.abort()),
-    { name: 'AbortError' }
+    { name: 'AbortError' },
   );
   assert.deepEqual(ids(r.data.items), [1]);
   assert.equal(r.data.next, '2');

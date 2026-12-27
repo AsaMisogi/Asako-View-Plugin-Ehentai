@@ -173,7 +173,7 @@ fn credentials(c, host) {
     // igneous 仅属于 Ex；CDN、H@H 等所有图片节点均不获得帐号。
     if !is_main(host) && host != "api.e-hentai.org" { return ""; }
     let result = "nw=1; datatags=1";
-    for k in ["ipb_member_id", "ipb_pass_hash", "sk", "star", "sp", "igneous"] {
+    for k in ["ipb_member_id", "ipb_pass_hash", "sk", "star", "sp", "sl", "uconfig", "igneous"] {
         if c[k] == () || (k == "igneous" && host != "exhentai.org") { continue; }
         result += "; " + k + "=" + c[k];
     }
@@ -181,7 +181,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.4.0" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.4.1" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)
@@ -291,6 +291,52 @@ fn without_scripts(html) {
     out
 }
 
+// 只从宿主已验证格式的论坛会员号派生名称，不接受页面提供的会话名。
+// 宿主还会按主机、端口、路径筛选，E 和 Ex 的同名偏好不会互相串用。
+// 独立于 forum：站点更新偏好时不能改动网页登录及原生阅读的身份快照。
+fn favorites_session(c) {
+    "favorites-" + c.ipb_member_id
+}
+
+fn capture_favorites(opts, host, c) {
+    let name = favorites_session(c);
+    // capture_session 只接收本跳的响应。每一跳都重新读取匹配目标地址的偏好，
+    // 包括 302 刚写入的排序值。只合并白名单，不接受身份、Ex 凭据或任意头。
+    let raw = https_session_cookie(name, opts.url);
+    for part in raw.split(";") {
+        let kv = part.split("=", 2);
+        let key = kv[0]; key.trim();
+        if kv.len() != 2 || !(key in ["sk", "sp", "sl", "uconfig"]) { continue; }
+        let v = kv[1]; v.trim();
+        if allowed(v, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-./=+%~:", 4096)
+            && !(v.to_lower() in ["deleted", "null", "undefined"]) {
+            c[key] = v;
+        }
+    }
+    opts.headers.Cookie = credentials(c, host);
+    opts.capture_session = name;
+    opts
+}
+
+// inline_set 会改变站点排序，只能发送一次。站点的 Location 有时丢失分组或搜索词；
+// 在验证它确实指回本站收藏页后，复用原始查询字节（不解码、不重复转义）。
+fn favorites_after_sort(url) {
+    let parts = url.split("?", 2);
+    if parts.len() < 2 { return ""; }
+    let query = "";
+    let sorting = false;
+    for pair in parts[1].split("&") {
+        if pair.starts_with("inline_set=") {
+            if sorting || !(pair in ["inline_set=fs_f", "inline_set=fs_p"]) { throw "无效的收藏排序"; }
+            sorting = true;
+        } else if pair != "" {
+            query += if query == "" { "?" } else { "&" };
+            query += pair;
+        }
+    }
+    if sorting { parts[0] + query } else { "" }
+}
+
 fn text_request(m, net) {
     let a = route(m.url);
     let opts = request_options(m.url, a.host, net);
@@ -316,8 +362,19 @@ fn text_request(m, net) {
         opts.headers.Origin = base;
         opts.form = m.form;
     }
+    let favorites = a.path == "favorites.php" && m.form == ();
+    let sorted = if favorites { favorites_after_sort(m.url) } else { "" };
+    // 即使前端误传能力标志，手动 Cookie（包括只补 igneous）也不读写偏好会话。
+    let capture = favorites && m.captureSession == true && (m.cookie == () || m.cookie == "")
+        && net.cookies.ipb_member_id != ();
     // 只允许本站的有限跳转。表单提交后只跟随 302/303 GET，不重发副作用。
     for hop in 0..3 {
+        if capture && address(opts.url).path == "favorites.php" {
+            if hop > 0 && read_account(#{}).ipb_member_id != net.cookies.ipb_member_id {
+                throw "登录账号已改变，请重新打开扩展";
+            }
+            opts = capture_favorites(opts, a.host, net.cookies);
+        }
         let r = https_request(opts);
         if r.status in [301, 302, 303, 307, 308] {
             if m.form != () && hop == 0 && !(r.status in [302, 303]) { throw "站点要求重新提交，请刷新确认"; }
@@ -326,7 +383,14 @@ fn text_request(m, net) {
                 if a.host == "exhentai.org" && m.form == () { throw "ExHentai 未确认访问权限"; }
                 throw "站点要求跳转，请在浏览器确认登录";
             }
-            opts = request_options(r.redirect_url, a.host, net);
+            if sorted != "" {
+                if address(r.redirect_url).path != "favorites.php" || hop != 0 {
+                    throw "收藏排序跳转异常，请刷新确认";
+                }
+                opts = request_options(sorted, a.host, net);
+            } else {
+                opts = request_options(r.redirect_url, a.host, net);
+            }
             continue;
         }
         check_status(r.status);
@@ -801,7 +865,11 @@ fn handle(ctx) {
         }, m.proxy);
     }
     if m.op == "logout" {
+        // 退出时只信宿主保存的身份。论坛会话损坏时也必须能通过这里重置。
+        let saved = #{};
+        try { saved = read_account(#{}); } catch {}
         https_session_clear("forum");
+        if saved.ipb_member_id != () { https_session_clear(favorites_session(saved)); }
         return reply(status(#{}));
     }
     if m.op == "text" { return reply(text_request(m, #{cookies: account(m), proxy: m.proxy})); }

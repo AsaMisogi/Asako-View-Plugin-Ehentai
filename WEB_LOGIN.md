@@ -28,6 +28,7 @@
 - **动作**：main.rhai 的 web_login 分支只读检查登录状态，返回唯一动作。允许顶层来源仅 forums.e-hentai.org 与 e-hentai.org，目标为官方 HTTPS 登录表单。不要在此分支调用 https_session_clear：宿主在 handler 启动前取得版本戳，提前清除将导致 stale_session。
 - **会话**：宿主在独立 InPrivate 窗口检查指向论坛 index.php 的 ipb_member_id 和 ipb_pass_hash，整批写入本插件的 forum 命名会话；持久项由 Windows DPAPI 加密。WebView2 不向本地页面回传 Cookie。收到成功回执后脚本复读 status，仅传回会员号和状态。系统浏览器、账号密码登录与手动 Cookie 不会自动相互复制。
 - **发送范围**：只有受限制的 E / Ex 站点和官方 API 会使用相应账号字段。Ex 专用 igneous 不发送给 E 站；缩略图和 H@H 节点不接收账号凭据。退出会使动态原生图集失效，分段图集需手动关闭。
+- **收藏排序**：宿主声明 `init.capabilities.capture_session` 时，使用按账号隔离的站点会话接收收藏页的响应 Cookie，含 302。每次请求只从同源读取允许的偏好字段，再和论坛身份组合；原论坛会话不变。切换排序只使用重定向后的页面，退出时清除该账号的收藏会话。临时 Cookie 与无此标记的旧宿主不启用捕获。
 - **离线检查**：参见 [README 测试步骤](README.md#测试)。tests/native.test.mjs 使用真实 1.5.1 会话存储与合成的持久 Cookie，检查预约、取消、提交、进程重启、目录隔离及退出。tests/app.test.mjs 使用宿主 SDK 测试取消、超时、未得到有效凭据、保存失败和登录成功。
 - **真机检查**：用单独测试配置登录，检查配额，完全退出程序并重新打开。确认恢复同一账号；访问有权限的站点、翻页并检查收藏。退出后再打开，应恢复游客状态。
 

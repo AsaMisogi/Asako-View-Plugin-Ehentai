@@ -162,10 +162,13 @@ function parseCard(row, base) {
 }
 
 // inline_set 会修改站点偏好。单独生成一次性地址，绝不随普通搜索、翻页、刷新重放。
-export function favoriteOrderURL(site, order) {
+export function favoriteOrderURL(site, order, { query, favcat } = {}) {
   if (order !== 'favorited' && order !== 'posted') throw new Error('请选择站点支持的排序方式');
   const url = new URL(FEEDS.favorites, origin(site));
   url.searchParams.set('inline_set', order === 'favorited' ? 'fs_f' : 'fs_p');
+  // 站点在 302 中会去掉 inline_set，返回的正是这个分组的搜索结果，不用再查一次。
+  for (const [key, value] of feedURL(site, { feed: 'favorites', query, favcat }).searchParams)
+    url.searchParams.set(key, value);
   return url.href;
 }
 
@@ -215,10 +218,16 @@ export function feedURL(site, options) {
 // 只有收藏页的排序选择器表明了整页的顺序。卡片上的 posted 是发布时间，
 // 不能把它、游标里的数字或本机加入书架的时间当成云端收藏时间。
 function favoriteOrder(root) {
-  for (const option of all(root, '.searchnav select option[selected]')) {
+  for (const select of all(root, '.searchnav select')) {
+    // 默认选项可能没有显式 selected。单字母值也用于版式，须先确认这是排序框。
+    const option = select.querySelector('option[selected]') || select.querySelector('option');
+    if (!option) continue;
     const label = text(option).replace(/\s+/g, ' ').toLowerCase();
-    if (label === 'favorited time' || option.value === 'fs_f') return 'favorited';
-    if (label === 'published time' || option.value === 'fs_p') return 'posted';
+    const sort = attr(select, 'onchange').includes('inline_set=fs_') || /favorited time/i.test(text(select));
+    if (label === 'favorited time' || option.value === 'fs_f' || (sort && option.value === 'f'))
+      return 'favorited';
+    if (label === 'published time' || option.value === 'fs_p' || (sort && option.value === 'p'))
+      return 'posted';
   }
   return null;
 }
@@ -420,6 +429,15 @@ export class Site {
   async list(options = {}, signal) {
     const url = feedURL(this.site, options);
     return parseList(await this.html(url.href, signal), url);
+  }
+
+  // 切换只由用户点选触发，既不从历史页重播，也不将带副作用的请求放进列表缓存。
+  async orderFavorites(order, options, signal) {
+    const url = favoriteOrderURL(this.site, order, options);
+    const page = new URL(url);
+    page.searchParams.delete('inline_set');
+    const root = await this.html(url, signal, { referer: page.href });
+    return parseList(root, page);
   }
 
   async detail(item, p = 0, signal) {

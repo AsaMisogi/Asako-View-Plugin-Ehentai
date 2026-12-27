@@ -59,7 +59,7 @@ const detail = `<h1 id="gn">${titles[0]}</h1><h1 id="gj">夏の終わり</h1>
 <div id="taglist"><div id="td_artist:atelier"></div><div id="td_language:chinese"></div><div id="td_other:artbook"></div></div>
 <div id="gdt">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<a href="/s/afecef1234/1-${n}"><img src="https://ehgt.org/t/${n}.jpg"></a>`).join('')}</div>`;
 const file = async (name) => readFile(name, 'utf8');
-async function mount(t, web = false, shared = false) {
+async function mount(t, web = false, shared = false, legacy = false) {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());
   const tab = await browser.newPage({ viewport: { width: 1220, height: 820 } });
@@ -90,6 +90,12 @@ async function mount(t, web = false, shared = false) {
     await tab.addInitScript(() =>
       localStorage.setItem('shiori.1.prefs', JSON.stringify({ exclude: 767, proxy: 'direct' })),
     );
+  if (legacy)
+    await tab.addInitScript((title) => {
+      localStorage.setItem('shiori.1.prefs', JSON.stringify({ start: 'shelf', size: 145 }));
+      const item = { site: 'eh', gid: 1, token: 'afecef1234', title, pages: 7 };
+      localStorage.setItem('shiori.1.b.eh-1-afecef1234', JSON.stringify({ item, shelf: '插画', added: 42 }));
+    }, titles[0]);
   await tab.goto('https://asako.invalid/index.html', { waitUntil: 'commit' });
   await tab.waitForLoadState('domcontentloaded');
   await tab.evaluate(
@@ -178,6 +184,21 @@ async function mount(t, web = false, shared = false) {
         }
         let data = null;
         if (m.op === 'text') data = m.url.includes('/g/') ? detail : list;
+        if (m.url?.includes('/favorites.php')) {
+          const change = m.url.includes('?inline_set=fs_f');
+          const ordered = change && !window.rejectOrder;
+          data =
+            '<div class="searchnav"><select><option selected>' +
+            (ordered ? 'Favorited Time' : 'Published Time') +
+            '</option></select></div>' +
+            list;
+          if (change && window.holdOrder) {
+            window.finishOrder = () => dispatch({ type: 'reply', id, data });
+            return;
+          }
+        }
+        if (m.url?.includes('/g/1/') && favorite)
+          data += `<div id="fav"><div class="i" style="background-position:0px -${favorite.favcat * 19 + 2}px"></div><a id="favoritelink">收藏夹 ${favorite.favcat}</a></div>`;
         if (m.json?.method === 'gdata')
           data = JSON.stringify({
             gmetadata: m.json.gidlist.map(([gid, token]) => ({
@@ -192,13 +213,17 @@ async function mount(t, web = false, shared = false) {
           if (m.form) {
             favorite = m.form.favcat === 'favdel' ? null : m.form;
             data = '<p id="favorite-saved">ok</p>';
+          } else if (window.failFavoriteRead) {
+            window.failFavoriteRead = false;
+            dispatch({ type: 'reply', id, error: 'Timeout' });
+            return;
           } else {
-            data =
-              '<div id="galpop"><input type="radio" name="favcat" value="2" ' +
-              (favorite?.favcat === 2 ? 'checked' : '') +
-              '><textarea name="favnote">' +
-              (favorite?.favnote || '') +
-              '</textarea></div>';
+            // 新建时站点也会默认勾选 0 号收藏夹，不能误判成已收藏。
+            const action = favorite
+              ? '<input type="radio" name="favcat" value="favdel">'
+              : '<input name="apply" value="Add to Favorites">';
+            data = `<div id="galpop"><input type="radio" name="favcat" value="${favorite?.favcat ?? 0}" checked>
+              ${action}<textarea name="favnote">${favorite?.favnote || ''}</textarea></div>`;
           }
         }
         if (m.op === 'logout') signedIn = false;
@@ -226,7 +251,7 @@ async function mount(t, web = false, shared = false) {
       dispatch({
         type: 'init',
         colors,
-        capabilities: { web_login: web, read_bytes: shared, read_asset: shared },
+        capabilities: { web_login: web, read_bytes: shared, read_asset: shared, capture_session: web },
       });
     },
     { colors, list, detail, web, shared },
@@ -236,9 +261,72 @@ async function mount(t, web = false, shared = false) {
     await tab.waitForTimeout(320);
     await tab.screenshot({ path: '.work/' + name + '.png' });
   };
-  await tab.waitForSelector('.tile img[src]');
+  await tab.waitForSelector(legacy ? '.empty' : '.tile img[src]');
   return { tab, click, shot, errors };
 }
+
+test('真实 SDK：排序不弹窗、切换中能取消、失败保留卡片、成功只调用一次，换序复用图片节点', async (t) => {
+  const { tab, click, shot, errors } = await mount(t, true);
+  await click('登录');
+  await click('打开登录窗口');
+  await tab.evaluate(() => completeWeb(true));
+  await tab.getByRole('button', { name: '管理账号' }).waitFor();
+  await click('云端收藏', '#rail');
+  await tab.locator('.tools select').selectOption('f0');
+  await tab.getByRole('button', { name: '发布日期', pressed: true }).waitFor();
+  await tab.locator('#query').fill('云与海');
+  await tab.locator('#query').press('Enter');
+  await tab.getByRole('button', { name: '发布日期', pressed: true }).waitFor();
+  const names = () => tab.locator('.tile strong').allTextContents();
+  await tab.evaluate(() => (window.holdOrder = true));
+  await click('收藏日期');
+  await tab.locator('.favorite-sort [aria-busy=true]').waitFor();
+  assert.equal(await tab.locator('dialog[open]').count(), 0);
+  await click('收藏日期');
+  await click('阅读日期');
+  await tab.evaluate(() => {
+    window.finishOrder();
+    window.holdOrder = false;
+    window.rejectOrder = true;
+  });
+  assert.equal(await tab.locator('.favorite-sort .active').innerText(), '阅读日期');
+  assert.equal(await tab.evaluate(() => calls.filter((m) => m.url?.includes('inline_set')).length), 1);
+  await click('收藏日期');
+  await tab
+    .locator('.favorite-scope')
+    .getByText(/保留当前列表/)
+    .waitFor();
+  assert.deepEqual(await names(), titles);
+  assert.equal(await tab.locator('dialog[open]').count(), 0);
+  await tab.evaluate(() => {
+    window.rejectOrder = false;
+    calls.length = 0;
+  });
+  await click('重试', '.favorite-scope');
+  await tab.getByRole('button', { name: '收藏日期', pressed: true }).waitFor();
+  await tab.locator('.tile img[src]').first().waitFor();
+  await tab.evaluate(() => ((window.firstImage = document.querySelector('.tile img')), true));
+  await click('降序');
+  assert.deepEqual(await names(), [...titles].reverse());
+  await click('阅读日期');
+  await click('发布日期');
+  await click('收藏日期');
+  assert.deepEqual(await names(), [...titles].reverse());
+  await click('升序');
+  assert.deepEqual(await names(), titles);
+  assert.ok(await tab.evaluate(() => document.querySelector('.tile img') === window.firstImage));
+  const req = await tab.evaluate(() => calls.filter((m) => m.op === 'text'));
+  assert.equal(req.length, 1);
+  assert.equal(req[0].captureSession, true);
+  assert.deepEqual(Object.fromEntries(new URL(req[0].url).searchParams), {
+    inline_set: 'fs_f',
+    f_search: '云与海',
+    favcat: '0',
+  });
+  assert.equal(await tab.locator('.tools select').inputValue(), 'f0');
+  await shot('sort141');
+  assert.deepEqual(errors, []);
+});
 
 test('真实 SDK：共享读取串行、前台翻页优先、取消登记时仍回收资源', async (t) => {
   const { tab, errors } = await mount(t, false, true);
@@ -318,10 +406,37 @@ test('真实 SDK：跨站切换、标签收藏与全局精确过滤，回看时�
   assert.deepEqual(errors, []);
 });
 
+test('旧版分组只读找回，启动设置改指云端，不上传已有记录', async (t) => {
+  const { tab, click, errors } = await mount(t, false, false, true);
+  await tab.getByText('登录后查看云端收藏').waitFor();
+  const prefs = await tab.evaluate(() => JSON.parse(localStorage.getItem('shiori.1.prefs')));
+  assert.equal(prefs.start, 'favorites');
+  assert.equal(prefs.size, 145);
+  await click('设置');
+  await click('查看旧版收藏记录');
+  await click('插画');
+  assert.equal(await tab.locator('.tile').count(), 1);
+  assert.equal(await tab.locator('.tile .flag').count(), 0);
+  assert.ok(!(await tab.evaluate(() => calls.some((c) => c.op === 'text'))));
+  await tab.locator('.tile').click();
+  await click('收藏', '#page');
+  await click('取消', 'dialog');
+  assert.ok(!(await tab.evaluate(() => calls.some((c) => c.form))));
+  const record = await tab.evaluate(() => JSON.parse(localStorage.getItem('shiori.1.b.eh-1-afecef1234')));
+  assert.equal(record.shelf, '插画');
+  assert.equal(record.added, 42);
+  assert.deepEqual(errors, []);
+});
+
 test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅深色、站点切换和小窗', async (t) => {
   const { tab, click, shot, errors } = await mount(t);
   assert.equal(await tab.title(), 'ASV-Hentai');
   assert.equal(await tab.locator('.brand strong').textContent(), 'ASV-Hentai');
+  assert.equal(
+    await tab.locator('.logo path').getAttribute('d'),
+    (await file('plugin.toml')).match(/icon = "([^"]+)"/)[1],
+  );
+  assert.equal(await tab.getByRole('button', { name: '我的收藏' }).count(), 0);
   assert.equal(await tab.locator('.intro,#welcome').count(), 0);
   assert.deepEqual(await tab.evaluate(() => calls.slice(0, 2).map((c) => c.op)), ['status', 'text']);
   assert.equal(await tab.locator('.tile').count(), 10);
@@ -341,8 +456,9 @@ test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅�
   await tab.waitForSelector('.preview img[src]');
   await shot('detail');
   await click('收藏');
-  await tab.locator('input[placeholder="输入分组名称"]').fill('插画');
-  await click('保存');
+  await tab.getByPlaceholder('论坛密码').waitFor();
+  await click('取消', 'dialog');
+  assert.ok(!(await tab.evaluate(() => calls.some((c) => c.url?.includes('gallerypopups')))));
   await click('开始阅读');
   await tab.waitForSelector('.er-stage img');
   await tab.keyboard.press('ArrowRight');
@@ -360,10 +476,8 @@ test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅�
   await tab.locator('dialog').waitFor({ state: 'hidden' });
   await click('书签', '#rail');
   assert.equal(await tab.locator('.row-body .active').count(), 1);
-  await click('我的收藏', '#rail');
-  await click('插画');
-  assert.equal(await tab.locator('.tile').count(), 1);
   await click('设置');
+  assert.equal(await tab.getByText('查看旧版收藏记录').count(), 0);
   await shot('settings');
   await click('完成');
   await click('登录');
@@ -421,6 +535,30 @@ test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅�
   assert.deepEqual(errors, []);
 });
 
+test('默认收藏夹回读超时：只读重试，不重复提交或伪造收藏状态', async (t) => {
+  const { tab, click, errors } = await mount(t, true);
+  await click('登录');
+  await click('打开登录窗口');
+  await tab.evaluate(() => completeWeb(true));
+  await tab.getByRole('button', { name: '管理账号' }).waitFor();
+  await tab.locator('.tile').first().click();
+  await click('收藏', '#page');
+  await tab.locator('dialog select').waitFor();
+  assert.equal(await tab.getByText('取消收藏', { exact: true }).count(), 0);
+  await tab.evaluate(() => (window.failFavoriteRead = true));
+  await click('保存', 'dialog');
+  await tab.getByText('未能确认收藏状态').waitFor();
+  assert.equal(await tab.locator('#page .cloud-favorite').getAttribute('aria-pressed'), 'false');
+  await click('重新查看');
+  await tab.getByText('取消收藏', { exact: true }).waitFor();
+  await click('关闭', 'dialog');
+  assert.equal(await tab.locator('#page .cloud-favorite').getAttribute('title'), '管理云端收藏 · 收藏夹 0');
+  assert.deepEqual(await tab.evaluate(() => calls.filter((c) => c.form).map((c) => c.form.favcat)), [0]);
+  await click('返回', '#toolbar');
+  assert.equal(await tab.locator('.tile .flag').count(), 1);
+  assert.deepEqual(errors, []);
+});
+
 test('真实 SDK 对接 web_login：未登录时 EX 回退、取消、超时、失败与成功回读', async (t) => {
   const { tab, click, shot, errors } = await mount(t, true);
   assert.ok(await tab.evaluate(() => calls.find((c) => c.op === 'text').url.includes('f_cats=767')));
@@ -469,15 +607,33 @@ test('真实 SDK 对接 web_login：未登录时 EX 回退、取消、超时、�
   await tab.waitForFunction(() => calls.some((c) => c.op === 'text' && c.member === '456' && !c.cookie));
   assert.ok(!(await tab.evaluate(() => JSON.stringify(localStorage).includes('dummy'))));
   await tab.locator('.tile').first().click();
-  await click('云端收藏', '#page');
+  await tab.getByPlaceholder('跳到页码').fill('4');
+  await click('收藏', '#page');
   await tab.locator('dialog select').selectOption('2');
   await tab.getByPlaceholder('收藏备注').fill('测试分组');
   await click('保存', 'dialog');
-  await click('收藏夹 2', '#page');
+  await tab.locator('.synopsis .cloud-favorite[aria-pressed=true]').waitFor();
+  assert.equal(await tab.locator('#page .cloud-favorite').count(), 1);
+  assert.equal(await tab.getByPlaceholder('跳到页码').inputValue(), '4');
+  assert.equal(await tab.locator('#page .cloud-favorite').getAttribute('title'), '管理云端收藏 · 收藏夹 2');
+  await shot('favorite-saved');
+  await click('返回', '#toolbar');
+  assert.equal(await tab.locator('.tile .flag').count(), 1);
+  await tab.locator('.tile').first().click();
+  await click('已收藏', '#page');
   assert.equal(await tab.getByPlaceholder('收藏备注').inputValue(), '测试分组');
+  await click('关闭', 'dialog');
+  await click('返回', '#toolbar');
+  await tab.locator('.tile').first().click({ button: 'right' });
+  await click('已收藏', 'dialog');
   await click('取消收藏', 'dialog');
   await click('移除', 'dialog');
-  await tab.locator('#page').getByRole('button', { name: '云端收藏', exact: true }).waitFor();
+  await tab.locator('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await tab.locator('.tile .flag').count(), 0);
+  await tab.locator('.tile').first().click();
+  await tab.locator('#page').getByRole('button', { name: '收藏', exact: true }).waitFor();
+  assert.equal(await tab.evaluate(() => JSON.stringify(localStorage).includes('测试分组')), false);
+  assert.equal(await tab.evaluate(() => localStorage.getItem('shiori.1.b.eh-1-afecef1234')), null);
   assert.deepEqual(
     await tab.evaluate(() => calls.filter((c) => c.form).map((c) => [c.member, c.form.favcat])),
     [

@@ -31,6 +31,13 @@
   gap: 2px 8px;
   font-size: 13px;
 }
+.favorite-scope:empty {
+  display: none;
+}
+.favorite-sort [aria-busy="true"] {
+  color: var(--accent);
+  cursor: progress;
+}
 .favorite-tools.show-dates + .body .grid .by:not(.ellipsis) {
   display: block;
   white-space: nowrap;

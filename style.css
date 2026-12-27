@@ -607,7 +607,8 @@ textarea {
   bottom: auto;
   background: #983845;
 }
-.flag svg {
+.flag svg,
+.cloud-favorite[aria-pressed='true'] svg {
   fill: currentColor;
 }
 .progress {

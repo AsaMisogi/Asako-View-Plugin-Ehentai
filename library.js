@@ -130,6 +130,10 @@ export function sessionCookie(value, id = '') {
   hotCovers.clear();
 }
 export const isManual = () => !!manualCookie;
+// 只有启动消息携带完整能力列表，后续换主题的 context 不一定带这些标记。
+let captureSession = false;
+window.ready?.then((ctx) => (captureSession = ctx?.capabilities?.capture_session === true));
+export const supportsFavoriteSession = () => captureSession && !isManual();
 const mutation = (msg) =>
   msg.op === 'text' &&
   (msg.form ||
@@ -223,6 +227,8 @@ export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}
       run: async () => {
         const req = { ...msg };
         if (authenticated) req.member = member;
+        if (msg.op === 'text' && msg.url.includes('/favorites.php') && supportsFavoriteSession())
+          req.captureSession = true;
         if (prefs.proxy) req.proxy = prefs.proxy;
         if (manualCookie && (authenticated || msg.op === 'status') && msg.cookie == null)
           req.cookie = manualCookie;
