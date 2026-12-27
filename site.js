@@ -91,7 +91,9 @@ function fragment(html) {
     const msg = text(root, '.d, .stuffbox, p, h1') || root.textContent.trim().slice(0, 800);
     if (/\b(?:log(?:ged)? in|sign(?:ed)? in|must be registered)\b/i.test(msg))
       throw new Error('此功能需要登录，请在账号设置中检查会话');
-    if (/gallery (?:is |has been )?(?:unavailable|removed|deleted|not found)|gallery does not exist/i.test(msg))
+    if (
+      /gallery (?:is |has been )?(?:unavailable|removed|deleted|not found)|gallery does not exist/i.test(msg)
+    )
       throw new Error('画廊不可用，可能已删除或链接已失效');
     if (/page load has been aborted|temporarily unavailable/i.test(msg))
       throw new Error('站点暂时不可用，请稍后重试');
@@ -102,7 +104,7 @@ function fragment(html) {
 function inlineRating(el) {
   // 雪碧图每格 16 px；第二行比第一行少半星。
   const pos = attr(el.querySelector('.ir'), 'style').match(
-    /background-position\s*:\s*(-?\d+)(?:px)?\s+(-?\d+)px/i
+    /background-position\s*:\s*(-?\d+)(?:px)?\s+(-?\d+)px/i,
   );
   return pos ? Math.max(0, Math.min(5, 5 + Number(pos[1]) / 16 - (Number(pos[2]) === -21 ? 0.5 : 0))) : 0;
 }
@@ -122,9 +124,11 @@ function parseCard(row, base) {
   const item = parseGalleryURL(absolute(attr(link, 'href'), base)?.href);
   if (!item) return null;
   const img = row.querySelector('.glthumb img, .gl1e img, .gl3t img, a[href*="/g/"] img');
-  const posted = row.querySelector(
-    '[id^="posted_"], .gl3e > div[id], .gl2m > div:nth-child(2) [id], .gl2c > div:nth-child(2) [id], .gl5t div[id]'
-  );
+  const posted =
+    row.querySelector('[id^="posted_"]') ||
+    row.querySelector(
+      '.gl3e > div[id], .gl2m > div:nth-child(2) [id], .gl2c > div:nth-child(2) [id], .gl5t div[id]',
+    );
   const color = attr(posted, 'style')
     .match(/border-color:\s*#([\da-f]{3})\b/i)?.[1]
     .toLowerCase();
@@ -132,7 +136,11 @@ function parseCard(row, base) {
   const pageText = all(row, '.gl4c > div, .gl3e > div, .gl5t > div > div')
     .map((el) => text(el))
     .find((t) => /^[\d,]+\s+pages?$/i.test(t));
-  const tags = tagsOf(row);
+  // 扩展版式的标签表也可能只给出 title，没有紧凑版式的 gt 类名。
+  const tags = unique([
+    ...tagsOf(row),
+    ...all(row, '.gl2e table td > div[title]').map((el) => attr(el, 'title')),
+  ]);
   return {
     ...item,
     title: text(row, '.glink') || text(link) || attr(img, 'alt'),
@@ -140,7 +148,10 @@ function parseCard(row, base) {
     category: text(row, '.cn, .cs, .glcat > div'),
     pages: count(pageText || ''),
     rating: inlineRating(row),
-    uploader: text(row, 'a[href*="/uploader/"], .gl5m.glhide > div > a, .gl4c.glhide > div > a, .gl3e > div > a'),
+    uploader: text(
+      row,
+      'a[href*="/uploader/"], .gl5m.glhide > div > a, .gl4c.glhide > div > a, .gl3e > div > a',
+    ),
     posted: text(posted) || text(row, '.gl2m > div:nth-child(2)'),
     tags,
     language: tags.find((t) => t.startsWith('language:'))?.slice(9) || '',
@@ -150,7 +161,15 @@ function parseCard(row, base) {
   };
 }
 
-function feedURL(site, options) {
+// inline_set 会修改站点偏好。单独生成一次性地址，绝不随普通搜索、翻页、刷新重放。
+export function favoriteOrderURL(site, order) {
+  if (order !== 'favorited' && order !== 'posted') throw new Error('请选择站点支持的排序方式');
+  const url = new URL(FEEDS.favorites, origin(site));
+  url.searchParams.set('inline_set', order === 'favorited' ? 'fs_f' : 'fs_p');
+  return url.href;
+}
+
+export function feedURL(site, options) {
   const { feed = 'home', query, exclude, minPages, maxPages, minRating, favcat, seek } = options;
   if (!Object.hasOwn(FEEDS, feed)) throw new Error('未知书架');
   // 排行服务只有 E 站提供；取到的书目仍可在用户当前选择的站点打开。
@@ -159,6 +178,7 @@ function feedURL(site, options) {
     const page = absolute(options.url, url);
     if (!page || page.origin !== url.origin || page.pathname !== url.pathname)
       throw new Error('翻页地址不属于当前列表，请刷新');
+    if (feed === 'favorites') page.searchParams.delete('inline_set');
     return page;
   }
   const p = url.searchParams;
@@ -171,6 +191,11 @@ function feedURL(site, options) {
   if (seek && /^\d{4}-\d{2}-\d{2}$/.test(seek)) p.set('seek', seek);
   if (feed === 'favorites' && /^[0-9]$/.test(favcat)) p.set('favcat', favcat);
   if (feed === 'home' || feed === 'watched') {
+    // 语言是搜索表达式的一部分。与输入框文字分开保存，改条件或翻页时不重复追加。
+    if (/^[a-z]+$/.test(options.language || '')) {
+      const lang = 'language:"' + options.language + '"';
+      p.set('f_search', [query?.trim(), lang].filter(Boolean).join(' '));
+    }
     // f_cats 的 1 意为排除而不是选中；不传时沿用站点偏好。
     if (exclude != null) p.set('f_cats', Number(exclude) & 1023);
     if (minPages > 0 && maxPages > 0 && Number(minPages) > Number(maxPages))
@@ -178,8 +203,24 @@ function feedURL(site, options) {
     if (minPages > 0) p.set('f_spf', minPages);
     if (maxPages > 0) p.set('f_spt', maxPages);
     if (minRating > 1) p.set('f_srdd', minRating);
+    if (options.expungedOnly) p.set('f_sh', 'on');
+    if (options.torrentsOnly) p.set('f_sto', 'on');
+    if (options.ignoreLanguage) p.set('f_sfl', 'on');
+    if (options.ignoreUploader) p.set('f_sfu', 'on');
+    if (options.ignoreTags) p.set('f_sft', 'on');
   }
   return url;
+}
+
+// 只有收藏页的排序选择器表明了整页的顺序。卡片上的 posted 是发布时间，
+// 不能把它、游标里的数字或本机加入书架的时间当成云端收藏时间。
+function favoriteOrder(root) {
+  for (const option of all(root, '.searchnav select option[selected]')) {
+    const label = text(option).replace(/\s+/g, ' ').toLowerCase();
+    if (label === 'favorited time' || option.value === 'fs_f') return 'favorited';
+    if (label === 'published time' || option.value === 'fs_p') return 'posted';
+  }
+  return null;
 }
 
 function parseList(root, url) {
@@ -200,9 +241,18 @@ function parseList(root, url) {
   )
     throw new Error('没有识别到画廊列表，请检查站点权限或更新插件');
   // 游标可含排序、日期和过滤条件，不能用 gid 重算。旧版和排行榜仍用 p/page。
+  const favorites = url.pathname === FEEDS.favorites;
   const cursor = (selector) => {
     const u = absolute(attr(root.querySelector(selector), 'href'), url);
-    if (!u || u.origin !== url.origin || u.pathname !== url.pathname || u.href === url.href) return null;
+    if (!u || u.origin !== url.origin || u.pathname !== url.pathname) return null;
+    if (favorites) {
+      u.searchParams.delete('inline_set');
+      // 有的翻页链接只有游标，补回当前收藏夹和搜索条件，保留站点的复合游标。
+      for (const key of ['favcat', 'f_search']) {
+        if (url.searchParams.has(key)) u.searchParams.set(key, url.searchParams.get(key));
+      }
+    }
+    if (u.href === url.href) return null;
     return ['next', 'prev', 'p', 'page'].some((k) => u.searchParams.has(k)) ? u.href : null;
   };
   const total = searchText.match(/found\s+([\d,]+)\s+results?/i);
@@ -211,6 +261,7 @@ function parseList(root, url) {
     total: total ? count(total[1]) : null,
     next: cursor('#unext[href], #dnext[href], .ptt tr > td:last-child a'),
     prev: cursor('#uprev[href], #dprev[href], .ptt tr > td:first-child a'),
+    ...(favorites && { favoriteOrder: favoriteOrder(root) }),
     favNames: all(root, '.nosel > .fp')
       .slice(0, 10)
       .map((div) => text(div.lastElementChild)),
@@ -383,11 +434,15 @@ export class Site {
     const radios = all(root, 'input[name=favcat][value]').filter((el) => /^\d$/.test(el.value));
     const rows = all(root, '.nosel > div').slice(0, 10);
     if (!rows.length && !radios.length) throw new Error('无法读取收藏夹，请先登录');
+    // 新收藏的表单也会默认勾选一个分组。以表单实际提供的“新增/移除”操作为准，
+    // 无操作标记的旧模板才采用旧逻辑，避免把默认收藏夹误当作已收藏的凭据。
     const checked = radios.find((input) => input.checked);
+    const add = root.querySelector('[name=apply][value="Add to Favorites" i]');
+    const remove = root.querySelector('input[name=favcat][value=favdel]');
     return {
       favNames: rows.map((row) => text(row.querySelector('div:nth-child(5)') || row.lastElementChild)),
       note: root.querySelector('textarea[name=favnote], #galpop textarea')?.value || '',
-      favcat: checked ? Number(checked.value) : (item.favcat ?? null),
+      favcat: add && !remove ? null : checked ? Number(checked.value) : (item.favcat ?? null),
     };
   }
 
@@ -415,13 +470,36 @@ export class Site {
     return data;
   }
 
+  async metadata(items, signal) {
+    const gidlist = items.map((b) => [Number(b.gid), b.token]);
+    const { gmetadata } = await this.api('gdata', { gidlist, namespace: 1 }, null, signal);
+    if (!Array.isArray(gmetadata)) throw Error('未能取得画廊元数据');
+    // 站点可能跳过不可见的画廊，不能把第 i 项的标签直接套给第 i 本。
+    const result = new Map();
+    for (const g of gmetadata) {
+      if (!g || g.error || !Array.isArray(g.tags)) continue;
+      const match = items.find((b) => Number(b.gid) === Number(g.gid) && b.token === g.token);
+      if (!match) continue;
+      result.set(match, {
+        tags: unique(g.tags.filter((t) => typeof t === 'string')),
+        pages: count(String(g.filecount || '')),
+        posted: /^\d{1,11}$/.test(String(g.posted))
+          ? new Date(Number(g.posted) * 1000).toISOString().slice(0, 16).replace('T', ' ')
+          : '',
+        titleJpn: typeof g.title_jpn === 'string' ? g.title_jpn : '',
+        uploader: typeof g.uploader === 'string' ? g.uploader : '',
+      });
+    }
+    return result;
+  }
+
   async suggest(keyword, signal) {
     if (!keyword.trim()) return [];
     const { tags } = await this.api('tagsuggest', { text: keyword.trim() }, null, signal);
     return unique(
       Object.values(tags || {})
         .filter((tag) => tag?.tn)
-        .map((tag) => (tag.ns ? tag.ns + ':' : '') + tag.tn)
+        .map((tag) => (tag.ns ? tag.ns + ':' : '') + tag.tn),
     );
   }
 
@@ -501,7 +579,8 @@ export class Site {
   async changeTags(form) {
     const url = ORIGIN.eh + '/mytags?tagset=1';
     const root = await this.html(url, undefined, { form, referer: url });
-    if (/No more tags can be added/i.test(root.textContent)) throw new Error('默认标签组已满，请先移除部分标签');
+    if (/No more tags can be added/i.test(root.textContent))
+      throw new Error('默认标签组已满，请先移除部分标签');
     return parseMyTags(root);
   }
 

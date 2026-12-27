@@ -8,6 +8,27 @@ globalThis.DOMParser = new JSDOM('').window.DOMParser;
 const eh = 'https://e-hentai.org';
 const ex = 'https://exhentai.org';
 const ref = {gid: 42, token: '01bcde93ab'};
+test('新收藏默认选中第一组，不应误显示已收藏', async () => {
+  const popup='<div class="nosel"><div><input type="radio" name="favcat" checked value="0"></div></div>';
+  const add=await site(popup+'<input type=submit name=apply value="Add to Favorites">').favoriteInfo(ref);
+  assert.equal(add.favcat,null);
+  const edit=await site(popup+'<input name=favcat value=favdel>').favoriteInfo(ref);
+  assert.equal(edit.favcat,0);
+});
+test('补全元数据校验 gid 和令牌，站点乱序、缺项时不串书', async () => {
+  const second={gid:43,token:'deadbeef00'};
+  const api=new Site('eh', async m=>{
+    assert.deepEqual(m.json,{method:'gdata',gidlist:[[42,ref.token],[43,second.token]],namespace:1});
+    return JSON.stringify({gmetadata:[
+      {...second,filecount:'210',tags:['other:paint']},
+      {...ref,token:'invalid000',filecount:'101',tags:['other:wrong']},
+    ]});
+  });
+  const found=await api.metadata([ref,second]);
+  assert.equal(found.size,1);
+  assert.equal(found.get(second).pages,210);
+  assert.deepEqual(found.get(second).tags,['other:paint']);
+});
 const path = '/g/42/01bcde93ab/';
 const site = (html, name = 'eh') => new Site(name, async () => html);
 const compact = `

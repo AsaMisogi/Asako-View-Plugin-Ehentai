@@ -181,7 +181,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.3.0" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.4.0" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)
@@ -220,6 +220,17 @@ fn page_body(options) {
 fn credentialed_api(data, host, net) {
     if type_of(data) != "map" { throw "API 参数不正确"; }
     if data.method == "tagsuggest" { return #{method: "tagsuggest", text: data.text}; }
+    // 精简视图、云端收藏有时不带标签或页数。只放行站点规定的只读元数据格式，
+    // 严格重建参数；既不申请写操作的授权，也不接受前端夹带的账号或其他字段。
+    if data.method == "gdata" {
+        let list = data.gidlist;
+        if type_of(list) != "array" || list.len() == 0 || list.len() > 25 { throw "每次只能查询 1–25 本画廊"; }
+        for pair in list {
+            if type_of(pair) != "array" || pair.len() != 2 || type_of(pair[0]) != "i64" || pair[0] <= 0
+                || !token(pair[1]) || pair[1].len() != 10 { throw "无效的画廊标识"; }
+        }
+        return #{method: "gdata", gidlist: list, namespace: 1};
+    }
     if !status(net.cookies).loggedIn { throw "请先登录"; }
     let ex = host == "exhentai.org";
     let key_url = site(ex);
@@ -583,13 +594,16 @@ fn thumb(root, m) {
     // 临时文件用页面随机数区分并发请求，一次最多向页面传 1 MiB。
     let net = #{proxy: m.proxy, cookies: #{}};
     let opts = image_options(m.url, "", net);
+    // 不让失效的预览节点像原图那样持续占用连接两分钟；失败不自动重发。
+    opts.timeout_ms = 30000;
     fs_mkdir(folder);
     let size = fetch_image(opts, path, net);
     try {
         if size > 1048576 { throw "缩略图过大"; }
-        let part = fs_read_chunk(path, 0, 1048576);
+        if size < 12 { throw "站点未返回有效缩略图"; }
+        let part = fs_read_chunk(path, 0, size);
         part.mime = magic(part.base64);
-        if part.mime == "" { throw "站点未返回有效缩略图"; }
+        if part.size != size || part.mime == "" { throw "站点未返回有效缩略图"; }
         fs_remove(path);
         return part;
     } catch (e) {

@@ -1,0 +1,212 @@
+/* 搜索框里的三个动作共用原工具栏的焦点、主题和小窗布局。 */
+#toolbar {
+  min-width: 0;
+}
+.search {
+  gap: 2px;
+}
+.search > input {
+  margin-right: 5px;
+}
+.search .run-search {
+  background: var(--soft);
+  color: var(--accent);
+}
+.search .run-search:hover {
+  background: var(--accent);
+  color: var(--elevated);
+}
+.suggestion-list .suggestion {
+  padding: 9px;
+  gap: 8px;
+}
+.suggestion-list .suggestion small {
+  max-width: 52%;
+  margin-left: auto;
+}
+.suggestion-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 3px;
+}
+.suggestion-list:not(:empty) + .suggestion-actions {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+.suggestion-actions .btn {
+  width: auto;
+  justify-content: center;
+  padding: 6px 8px;
+  gap: 5px;
+  color: var(--accent);
+}
+.quick-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 10px 4px 5px 12px;
+}
+.rail-items .quick-header .btn {
+  min-height: 30px;
+  width: auto;
+  font-size: 12px;
+  margin: 0;
+}
+.search-hub .tabs {
+  gap: 22px;
+}
+.hub-list {
+  max-height: 52dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.hub-empty {
+  padding: 28px 12px;
+  text-align: center;
+}
+.hub-item {
+  display: flex;
+  align-items: center;
+  padding-block: 4px;
+}
+.hub-item:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+.hub-item .hub-open {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  justify-content: flex-start;
+  color: var(--ink);
+  gap: 10px;
+  padding-block: 8px;
+}
+.hub-open svg {
+  color: var(--muted);
+}
+.hub-caption {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  line-height: 1.5;
+}
+.hub-caption small {
+  white-space: normal;
+}
+.filter-summary {
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.modal:has(> .gallery-filters) {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 14px;
+}
+.gallery-filters {
+  gap: 10px;
+  overflow-y: auto;
+  margin-inline: -4px;
+  padding: 3px 4px;
+}
+.query-row,
+.range-row,
+.override-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.query-row input {
+  flex: 1;
+}
+.query-row select {
+  min-width: 108px;
+}
+.gallery-filters .category-picker {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.gallery-filters .category-picker .btn {
+  padding-inline: 3px;
+  font-size: 13px;
+  gap: 3px;
+}
+.gallery-filters .category-picker svg {
+  width: 15px;
+}
+.gallery-filters .range-row .input {
+  min-width: 0;
+}
+.range-row .field:first-child {
+  width: 51%;
+}
+.range-row input[type='number'].input {
+  width: 91px;
+}
+.range-row .field select {
+  width: 115px;
+}
+.override-row {
+  margin-top: 3px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.gallery-filters + .problem + footer {
+  margin-top: 14px;
+}
+@media (max-width: 570px) {
+  .gallery-filters .category-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .range-row {
+    display: grid;
+    gap: 9px;
+  }
+  .range-row .field:first-child {
+    width: auto;
+  }
+  .range-row .field select,
+  .range-row input[type='date'] {
+    width: 195px;
+  }
+  .range-row > .actions {
+    justify-content: space-between;
+  }
+  .override-row {
+    gap: 5px;
+  }
+  .override-row h3 {
+    width: 100%;
+  }
+}
+@media (max-width: 430px) {
+  .search .search-log,
+  .suggestion-actions svg {
+    display: none;
+  }
+  .search-hub .tabs {
+    gap: 15px;
+  }
+  .hub-item .hub-open {
+    gap: 5px;
+    padding-inline: 3px;
+  }
+  .hub-item .link {
+    font-size: 13px;
+  }
+}
+@media (max-width: 350px) {
+  .range-row input[type='number'].input {
+    width: 80px;
+  }
+  .query-row select {
+    min-width: 0;
+    width: 98px;
+  }
+  .hub-open svg {
+    display: none;
+  }
+}

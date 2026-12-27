@@ -149,6 +149,16 @@ test('拒绝路径穿越、错误书页、任意站点、越权发帖与不安�
   a.forEach((r, i) => assert.match(r.error, errors[i]));
 });
 
+test('批量补齐仅透传站点允许的 1–25 本，不使用账号写入参数', () => {
+  const pair = [123,'abcdef1234'];
+  const req = gidlist => ({op:'text',url:'https://api.e-hentai.org/api.php',
+    json:{method:'gdata',gidlist,namespace:9,extra:true}});
+  const a = run('metadata', [req(Array(25).fill(pair)), req(Array(26).fill(pair)),
+    req([[0,'abcdef1234']]),req([[123,'../invalid']]),req([])]);
+  assert.equal(a[0][0].data,'metadata');
+  for (const err of a.slice(1)) assert.match(err.error,/画廊/);
+});
+
 test('评分和收藏用原生请求，剔除 API 密钥和私人 Tracker 链接', () => {
   const referer = 'https://e-hentai.org/g/123/abcdef1234/';
   const base = {op:'text', cookie, referer};

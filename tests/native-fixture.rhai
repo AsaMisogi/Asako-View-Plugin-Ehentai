@@ -60,6 +60,10 @@ fn fake_request(o) {
         return #{status:200,body:"<a href='https://ehtracker.org/get/private/0011223344556677889900112233445566778899.torrent'>春</a>"};
     }
     if a.path == "api.php" {
+        if o.json.method == "gdata" {
+            if o.json.len() != 3 || o.json.namespace != 1 || o.json.gidlist.len() > 25 { throw "批查询参数越界"; }
+            return #{status: 200, body: "metadata"};
+        }
         if o.json.apiuid != 314 || o.json.apikey != "notARealKey" { throw "未使用本机凭据"; }
         return #{status:200, body:"{\"rating_cnt\":4}"};
     }

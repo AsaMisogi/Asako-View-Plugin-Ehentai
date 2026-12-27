@@ -9,6 +9,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ('plugin.toml', 'main.rhai', 'index.html', 'boot.js', 'app.js', 'library.js',
+          'search.js', 'search.css', 'favorites.js', 'favorites.css', 'rules.js',
           'ui.js', 'site.js', 'reader.js', 'style.css', 'reader.css', 'README.md', 'WEB_LOGIN.md')
 
 

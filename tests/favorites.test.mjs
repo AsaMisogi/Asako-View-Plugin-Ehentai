@@ -1,0 +1,222 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from '../.work/node_modules/jsdom/lib/api.js';
+import { Site, favoriteOrderURL, feedURL } from '../site.js';
+
+// 合成书目、内存历史与注入的站点响应，全程不访问账号或真实站点。
+const { window } = new JSDOM('<dialog id="dialog"></dialog>', { url: 'https://test.invalid/' });
+const { document, localStorage, Option, DOMParser } = window;
+Object.assign(globalThis, { window, document, localStorage, Option, DOMParser });
+const { put, patchBook, record } = await import('../library.js');
+const { favoriteItems, favoriteDate, favoriteTools, mergeFavorites, applyFavoriteOrder } =
+  await import('../favorites.js');
+test.beforeEach(() => localStorage.clear());
+
+const feed = 'favorites';
+const token = '0123456789';
+const book = (gid, posted = '') => ({ site: 'eh', gid, token, posted, tags: [], pages: 0 });
+const ids = (items) => items.map((b) => b.gid);
+const route = (data) => ({
+  feed,
+  site: 'eh',
+  query: 'favnote:"蓝 & 绿"',
+  favcat: '0',
+  data: { favNames: [], ...data },
+});
+const sort = (by, asc) => put('favoriteSort.eh', { by, asc });
+const controls = (r) => {
+  const tools = document.createElement('div');
+  favoriteTools(r, tools, {});
+  return tools;
+};
+
+test('站点排序读取选择器，收藏卡片只提供发布日期；查询、0 号分组与复合游标跨页保留', async () => {
+  const page = `
+    <div class="searchnav"><div>
+      <select><option selected>Compact</option></select>
+      <select><option>Published Time</option><option selected>Favorited Time</option></select>
+    </div></div>
+    <div class="nosel"><div class="fp"><div>6</div><div>风景</div></div></div>
+    <table class="itg glte"><tr><td class="gl1e"><a href="/g/1/${token}/">海</a></td>
+      <td class="gl2e"><table><tr><td><div title="language:chinese">中文</div></td></tr></table></td>
+      <td class="gl3e"><div id="extra_1">其它字段</div><div id="posted_1">2021-08-02 18:00</div></td>
+    </tr></table>
+    <a id="unext" href="?next=42-731&amp;inline_set=fs_p">下一页</a>
+    <a id="uprev" href="https://exhentai.org/favorites.php?prev=55">上页</a>`;
+  const api = new Site('eh', async () => page);
+  const r = route({});
+  const result = await api.list(r);
+  assert.equal(result.favoriteOrder, 'favorited');
+  assert.deepEqual(result.favNames, ['风景']);
+  assert.equal(result.items[0].posted, '2021-08-02 18:00');
+  assert.deepEqual(result.items[0].tags, ['language:chinese']);
+  assert.equal(result.items[0].pages, 0);
+  assert.deepEqual(Object.fromEntries(new URL(result.next).searchParams), {
+    next: '42-731',
+    favcat: '0',
+    f_search: r.query,
+  });
+  assert.equal(result.prev, null);
+  assert.equal((await api.list({ feed: 'home' })).favoriteOrder, undefined);
+  const pub = page.replace('selected>Favorited Time', 'selected>Published Time');
+  assert.equal((await new Site('ex', async () => pub).list({ feed })).favoriteOrder, 'posted');
+});
+
+test('仅独立切换地址支持站点两种排序，普通查询和翻页不能改站点设置', () => {
+  assert.equal(favoriteOrderURL('eh', 'favorited'), 'https://e-hentai.org/favorites.php?inline_set=fs_f');
+  assert.equal(favoriteOrderURL('ex', 'posted'), 'https://exhentai.org/favorites.php?inline_set=fs_p');
+  assert.throws(() => favoriteOrderURL('ex', 'seen'), /排序/);
+  assert.equal(feedURL('eh', { feed, favoriteOrder: 'posted' }).search, '');
+  assert.equal(feedURL('eh', { feed, url: '?next=12-34&inline_set=fs_f' }).search, '?next=12-34');
+});
+
+test('确认更改后只提交一次，按原搜索重新核对，清掉旧游标；失败不重放或覆盖本机排序', async () => {
+  const requests = [];
+  let response = 'Favorited Time';
+  const service = new Site('eh', async ({ url }) => {
+    requests.push(new URL(url));
+    return `<div class="searchnav"><select><option selected>${response}</option></select></div>
+      <table class="itg"></table>`;
+  });
+  const first = { feed, site: 'eh', favcat: '0', query: 'title:"海"' };
+  const stack = [
+    { ...first, data: { favoriteOrder: 'posted' }, url: '?next=42-21', scroll: 130 },
+    { feed: 'home', data: {}, url: '?next=1' },
+  ];
+  await assert.rejects(applyFavoriteOrder(first, 'favorited', service, AbortSignal.abort(), stack), {
+    name: 'AbortError',
+  });
+  assert.equal(requests.length, 0);
+  const signal = new AbortController().signal;
+  const data = await applyFavoriteOrder(first, 'favorited', service, signal, stack);
+  assert.equal(data.favoriteOrder, 'favorited');
+  assert.deepEqual(stack, [
+    { ...first, scroll: 0 },
+    { feed: 'home', data: {}, url: '?next=1' },
+  ]);
+  assert.deepEqual(
+    requests.map((url) => Object.fromEntries(url.searchParams)),
+    [{ inline_set: 'fs_f' }, { f_search: first.query, favcat: '0' }]
+  );
+  response = 'Published Time';
+  sort('seen', true);
+  await assert.rejects(applyFavoriteOrder(first, 'favorited', service, signal, stack), /未返回/);
+  assert.equal(requests.length, 4);
+  assert.equal(controls(route({ ...data, items: [] })).querySelector('.active').textContent, '阅读日期');
+});
+
+test('按收藏日期直接采用云端顺序，升序不改缓存；站点换序后不把发布顺序冒充收藏顺序', () => {
+  const r = route({
+    favoriteOrder: 'favorited',
+    items: [book(7, '2003-02-01'), book(4, '2020-08-01'), book(1)],
+  });
+  patchBook(r.data.items[1], { shelf: '分组', added: Date.now() });
+  assert.deepEqual(ids(favoriteItems(r)), [7, 4, 1]);
+  sort('favorited', true);
+  assert.deepEqual(ids(favoriteItems(r)), [1, 4, 7]);
+  assert.deepEqual(ids(r.data.items), [7, 4, 1]);
+  r.data.favoriteOrder = 'posted';
+  assert.equal(controls(r).querySelector('.active').textContent, '发布日期');
+  r.data.favoriteOrder = null;
+  assert.equal(controls(r).querySelector('.active').textContent, '站点顺序');
+  assert.deepEqual(ids(favoriteItems(r)), [7, 4, 1]);
+});
+
+test('阅读日期只取本机同站阅读记录；升降序都保留未知顺序；已知页数及标签只补缺', () => {
+  const items = [book(1), book(2), book(3), book(4), book(5)];
+  const r = route({ items, favoriteOrder: 'favorited' });
+  patchBook({ ...book(1), site: 'ex' }, { seen: 500 });
+  patchBook({ ...book(4), token: 'aaaabbbbcc' }, { seen: 250 });
+  sort('seen', false);
+  assert.match(controls(r).textContent, /暂无.*阅读记录/);
+  assert.deepEqual(ids(favoriteItems(r)), [1, 2, 3, 4, 5]);
+  patchBook({ ...book(2), pages: 13, tags: ['language:chinese'] }, { seen: 200 });
+  patchBook(book(3), { seen: 300 });
+  patchBook({ ...book(5), pages: 35 }, { seen: 300 });
+  items[4].pages = 50;
+  const result = favoriteItems(r);
+  assert.deepEqual(ids(result), [3, 5, 2, 1, 4]);
+  assert.equal(result[1].pages, 50);
+  assert.equal(result[2].pages, 13);
+  assert.deepEqual(result[2].tags, ['language:chinese']);
+  assert.equal(items[1].pages, 0);
+  assert.match(favoriteDate(items[0], record(items[0])), /暂无阅读记录/);
+  assert.match(favoriteDate(items[1], record(items[1])), /^阅读 /);
+  sort('seen', true);
+  assert.deepEqual(ids(favoriteItems(r)), [2, 3, 5, 1, 4]);
+});
+
+test('按发布日期稳定排序，缺日期排后；单页无需合并，分页说明范围', () => {
+  const r = route({
+    favoriteOrder: 'favorited',
+    items: [book(10), book(12, '2023-04-01 07:23'), book(11, '2010-08-17'), book(14, '无')],
+  });
+  sort('posted', false);
+  assert.deepEqual(ids(favoriteItems(r)), [12, 11, 10, 14]);
+  sort('posted', true);
+  assert.deepEqual(ids(favoriteItems(r)), [11, 12, 10, 14]);
+  assert.doesNotMatch(controls(r).textContent, /仅对本页|合并/);
+  r.data.prev = 'previous';
+  assert.match(controls(r).textContent, /仅对本页/);
+  assert.match(controls(r).textContent, /合并排序/);
+  assert.equal(controls(r).querySelector('select').value, 'f0');
+});
+
+test('从中间向后再向前合并，交界重复项只留一份，再跨页排序', async () => {
+  const r = route({ items: [book(3), book(4)], prev: 'before', next: 'after', favoriteOrder: 'favorited' });
+  const service = {
+    list: async ({ url }) => ({
+      items: url === 'after' ? [book(4), book(5)] : [book(1), book(2), book(3)],
+      next: null,
+      prev: null,
+      favoriteOrder: 'favorited',
+    }),
+  };
+  const pages = [];
+  const merged = await mergeFavorites(r, service, new AbortController().signal, (m) =>
+    pages.push(m.pagesLoaded)
+  );
+  assert.deepEqual(pages, [2, 3]);
+  assert.deepEqual(ids(r.data.items), [3, 4]);
+  assert.deepEqual(ids(merged.items), [1, 2, 3, 4, 5]);
+  assert.equal(merged.next, null);
+  assert.equal(merged.prev, null);
+  assert.match(controls(route(merged)).textContent, /合并全部 3 页/);
+  assert.doesNotMatch(controls(route(merged)).textContent, /翻页/);
+  sort('favorited', true);
+  assert.deepEqual(ids(favoriteItems(route(merged))), [5, 4, 3, 2, 1]);
+  sort('seen', false);
+  patchBook(book(1), { seen: 200 });
+  patchBook(book(5), { seen: 400 });
+  assert.deepEqual(ids(favoriteItems(route(merged))), [5, 1, 2, 3, 4]);
+  assert.match(controls(route(merged)).textContent, /合并全部 3 页/);
+});
+
+test('单批至多五页、列表至多二十页；取消、重复游标和站点换序均不改原有列表', async () => {
+  const r = route({ items: [book(1)], next: '2', favoriteOrder: 'favorited' });
+  const service = {
+    list: async ({ url }) => ({ items: [book(+url)], next: String(+url + 1), favoriteOrder: 'favorited' }),
+  };
+  const controller = new AbortController();
+  const merge = (r, api = service, fn = () => {}) => mergeFavorites(r, api, controller.signal, fn);
+  const first = await merge(r);
+  assert.equal(first.pagesLoaded, 6);
+  assert.equal(first.next, '7');
+  const last = await merge(route({ ...first, pagesLoaded: 19 }));
+  assert.equal(last.pagesLoaded, 20);
+  assert.equal(last.next, '8');
+  await assert.rejects(
+    merge(r, { list: async () => ({ items: [book(2)], next: '2', favoriteOrder: 'favorited' }) }),
+    /重复/
+  );
+  await assert.rejects(
+    merge(r, { list: async () => ({ items: [book(2)], favoriteOrder: 'posted' }) }),
+    /排序已变化/
+  );
+  await assert.rejects(
+    merge(r, service, () => controller.abort()),
+    { name: 'AbortError' }
+  );
+  assert.deepEqual(ids(r.data.items), [1]);
+  assert.equal(r.data.next, '2');
+});

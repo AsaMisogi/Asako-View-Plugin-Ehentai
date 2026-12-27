@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""在扩展的 .work 中离线编译 AsakoView 1.5.1 的运行时与安装逻辑，不加载用户配置。"""
+"""在扩展的 .work 中离线编译 AsakoView 1.5.2 的运行时与安装逻辑，不加载用户配置。"""
 from pathlib import Path
 import shutil
 import subprocess

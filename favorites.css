@@ -1,0 +1,56 @@
+/* 保留独立的收藏夹选择器；排序维度与方向用按钮，窄窗口可分行。 */
+.favorite-tools select {
+  max-width: min(100%, 18em);
+  text-overflow: ellipsis;
+}
+.favorite-sort,
+.favorite-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+.favorite-sort {
+  padding: 3px;
+  background: var(--panel);
+  border-radius: 10px;
+}
+.favorite-sort .btn {
+  min-height: 32px;
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+.favorite-tools .asc svg, .heading .asc svg {
+  transform: rotate(-90deg);
+}
+.favorite-tools .desc svg, .heading .desc svg {
+  transform: rotate(90deg);
+}
+.favorite-scope {
+  flex-basis: 100%;
+  gap: 2px 8px;
+  font-size: 13px;
+}
+.favorite-tools.show-dates + .body .grid .by:not(.ellipsis) {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 620px) {
+  .favorite-tools select {
+    max-width: calc(100% - 100px);
+  }
+  .favorite-sort {
+    order: 1;
+    width: 100%;
+  }
+  .favorite-sort .btn {
+    flex: 1;
+    padding-inline: 4px;
+  }
+  .favorite-scope {
+    order: 2;
+  }
+}
