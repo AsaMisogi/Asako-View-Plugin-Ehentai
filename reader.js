@@ -66,6 +66,13 @@ const t = translator({
   未能读取图片: ['Could not read the image.', '画像を読み込めませんでした。'],
   '已收 {0} MB': ['{0} MB received', '{0} MB 受信済み'],
   '正在加载第 {0} 页': ['Loading page {0}', '{0} ページ目を読み込み中'],
+  '正在连接…': ['Connecting…', '接続中…'],
+  '正在读取…': ['Reading image…', '画像を読み込み中…'],
+  '正在解码…': ['Decoding…', 'デコード中…'],
+  '解码超时，请重试。': [
+    'Decoding timed out. Try again.',
+    'デコードがタイムアウトしました。再試行してください。',
+  ],
   '当前画面：第 {0} 页': ['Still showing page {0}', '表示中：{0} ページ目'],
   '当前画面：第 {0}–{1} 页': ['Still showing pages {0}–{1}', '表示中：{0}～{1} ページ'],
   '第 {0} 页暂时无法显示': ['Could not display page {0}', '{0} ページ目を表示できません'],
@@ -405,6 +412,7 @@ function thumbnailRail({ find, on, active, pages, opt, slider, getThumbnail }) {
 /**
  * 接管独立的 root 容器，返回释放函数。调用方应在关闭、改读另一册前调用它。
  * load(page, {signal, retry, prefetch, priority, onProgress}) 返回 Promise<Blob>，负责站点与磁盘缓存。
+ * stage(page, {signal, priority, onProgress}) 可选，远距预读仅落盘；未提供时仍使用 load。
  * preview(page, {signal}) 单独获取对应页的缩略图，不能用整页加载作为回退。
  * 这里负责取消、显示窗口、解码时机。saveSettings 只接收变化的字段。
  * progress / native 接收实际页码；toggleBookmark 返回操作后是否仍有书签。
@@ -415,6 +423,7 @@ export function openReader({
   pages,
   start,
   load,
+  stage: stageFile,
   preview: getThumbnail,
   settings,
   saveSettings,
@@ -493,12 +502,18 @@ export function openReader({
     cache = new Map();
   const size = (n) => sizes.get(n) || estimate;
   const MiB = 1024 * 1024;
-  function unmount(record) {
-    record.node?.remove();
+  function freeImage(record) {
+    clearTimeout(record.watchdog);
     record.image?.removeAttribute('src');
     if (record.url) URL.revokeObjectURL(record.url);
-    record.image = record.node = record.url = record.drawn = null;
+    record.image = record.url = record.drawn = null;
     record.decoded = false;
+  }
+  function unmount(record) {
+    record.node?.remove();
+    record.node = null;
+    freeImage(record);
+    if (!record.error && record.blob) record.phase = 'reading';
   }
   function discard(n) {
     const record = cache.get(n);
@@ -509,128 +524,258 @@ export function openReader({
     unmount(record);
   }
 
-  // 保留上一帧的原 DOM 及其 URL 所有权，不复制/重新编码图片。快速滚过多组
-  // 未完成的页面时，始终只保留一组真正显示过的图片；双页须整组就绪再交换。
+  // target 是本轮要呈现的组，epoch 只前进；held 则独占屏幕上最后一次真正画出的
+  // DOM、位图与 URL。中间翻过多少个没画完的组，都不能用半成品覆盖这帧。
+  let target = [],
+    epoch = 0,
+    prefetchReady = false;
+  let direction = 0,
+    lastTurn = -Infinity,
+    entrance;
   const held = [];
+  const sameGroup = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
   function retainFrame() {
-    if (held.length || !visible.length || !visible.every((n) => cache.get(n)?.drawn)) return;
+    if (held.length || !target.length || !target.every((n) => cache.get(n)?.drawn)) return;
     const left = screen.scrollLeft,
       top = screen.scrollTop;
-    for (const n of visible) {
+    for (const n of target) {
       const record = cache.get(n);
-      const { node, url, drawn } = record;
+      const { node, image, url, drawn, blob } = record;
       node.style.transform = `translate(${drawn.x - left}px,${drawn.y - top}px)`;
       node.removeAttribute('data-page');
       node.dataset.previous = n;
       hold.append(node);
-      held.push({ n, url });
+      held.push({ n, node, image, url, drawn, blob, original: opt.original });
+      // 压缩数据可以照旧淘汰，URL 的释放权已经移交给 held。
       record.image = record.node = record.url = record.drawn = null;
       record.decoded = false;
+      record.phase = 'reading';
     }
     view.classList.add('er-wait');
   }
-  function releaseFrame() {
-    if (!held.length) return;
-    for (const { url } of held) URL.revokeObjectURL(url);
+  function restoreFrame() {
+    if (
+      !held.length ||
+      held[0].original !== opt.original ||
+      !sameGroup(
+        target,
+        held.map((r) => r.n)
+      )
+    )
+      return;
+    // 即便跳到很远的 B 后 A 的缓存记录已被回收，旧帧仍然拥有全部资源。
+    // 先交还所有权，再进行本轮 place()；不经过 mount、创建 URL 或 decode。
+    for (const { n, node, image, url, blob } of held) {
+      const record = cache.get(n) || { controller: new AbortController() };
+      delete node.dataset.previous;
+      node.dataset.page = n;
+      Object.assign(record, {
+        node,
+        image,
+        url,
+        blob,
+        drawn: null,
+        decoded: true,
+        phase: 'ready',
+        prefetch: false,
+        pending: false,
+        staged: false,
+        epoch,
+      });
+      cache.set(n, record);
+      stage.append(node);
+    }
     held.length = 0;
-    hold.replaceChildren();
+    view.classList.remove('er-wait');
+    direction = 0;
+  }
+  function releaseFrame() {
+    for (const frame of held) unmount(frame);
+    held.length = 0;
     view.classList.remove('er-wait');
   }
-  function request(n, prefetch = false, retry = false) {
+  function commit() {
+    // 失败也算终态。不能因为右页失败，让已成功的左页永远被 er-wait 挡住。
+    if (!target.every((n) => cache.get(n)?.decoded || cache.get(n)?.error)) return;
+    if (held.length) releaseFrame();
+    if (direction && !strip() && !reduced() && target.every((n) => cache.get(n).decoded)) {
+      const dx = direction * (opt.rtl ? -6 : 6);
+      entrance = stage.animate(
+        [
+          { transform: `translateX(${dx}px)`, opacity: 0.8 },
+          { transform: 'none', opacity: 1 },
+        ],
+        { duration: 110, easing: 'cubic-bezier(.2,.75,.3,1)' }
+      );
+    }
+    direction = 0;
+  }
+
+  // 同页的预读允许原地晋升甚至跨过多轮 epoch；只有被新一轮明确认领的记录才
+  // 有权写它的节点。离开窗口、单页重试、换图后的迟到回调都不能碰新图。
+  function owns(n, record) {
+    return (
+      cache.get(n) === record &&
+      !record.controller.signal.aborted &&
+      (!record.node || (record.epoch === epoch && target.includes(n)))
+    );
+  }
+  let quotaUntil = 0;
+  function fail(n, record, message, limited = false) {
+    clearTimeout(record.stall);
+    // 失败卡片无需持有坏图。看门狗先撤销位图和 URL，再展示可点击的重试入口。
+    freeImage(record);
+    record.blob = null;
+    record.pending = false;
+    record.phase = 'error';
+    if (limited) quotaUntil = performance.now() + 60000;
+    if (record.prefetch) {
+      // 普通故障只给这一页冷却，不封锁整个预读窗口。主动翻到时不受冷却限制。
+      record.skipUntil = performance.now() + 15000;
+    } else {
+      record.error = message;
+      if (record.node) {
+        paint(n, record);
+        commit();
+      }
+    }
+    record.controller.abort();
+    schedule();
+  }
+  function request(n, prefetch = false, retry = false, disk = false) {
     const controller = new AbortController();
-    const record = { controller, pending: true, prefetch };
+    const record = { controller, prefetch, epoch };
     cache.set(n, record);
-    // 只限制无进展等待，不把仍然持续传输的大图误判为超时。
+    const priority = () => (record.prefetch ? 3 : 0);
     function arm() {
       clearTimeout(record.stall);
       record.stall = setTimeout(() => {
-        record.pending = false;
-        if (record.prefetch) record.skipped = true;
-        else record.error = t('已等待 60 秒，没有收到新数据。请检查连接后重试。');
-        controller.abort();
-        schedule();
+        if (owns(n, record)) fail(n, record, t('已等待 60 秒，没有收到新数据。请检查连接后重试。'));
       }, 60000);
     }
-    const onProgress = (data) => {
-      if (controller.signal.aborted || !record.pending) return;
-      if (data.received > (record.flow?.received || 0)) arm();
-      record.flow = data;
-      if (record.node) showFlow(record);
-    };
-    async function fetchImage() {
+    async function fetchImage(stageOnly) {
+      // 在途 stage 升为 load 时保留相同 signal 和动态优先级。load 会加入原下载，
+      // 从此仅它能结束等待；较早的 stage 完成/失败不能清掉新读取的看门狗。
+      record.stageOnly = stageOnly;
+      record.pending = true;
+      record.phase = 'receiving';
+      const current = () => owns(n, record) && record.stageOnly === stageOnly && record.pending;
+      const onProgress = (data) => {
+        if (!current()) return;
+        if (data.received > (record.flow?.received || 0)) arm();
+        record.flow = data;
+        record.phase = data.total > 0 && data.received >= data.total ? 'reading' : 'receiving';
+        if (record.node) showFlow(record);
+      };
       arm();
       try {
-        const blob = await load(n, {
-          signal: controller.signal,
-          retry,
-          prefetch,
-          onProgress,
-          priority: () => (record.prefetch ? 3 : 0),
-        });
-        if (controller.signal.aborted) return;
-        record.blob = blob;
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        if (!active()) {
-          discard(n);
-          return;
+        const opts = { signal: controller.signal, priority, onProgress };
+        const result = stageOnly
+          ? await stageFile(n, opts)
+          : await load(n, { ...opts, retry, prefetch: record.prefetch });
+        if (!current()) return;
+        if (stageOnly && result === false) return fail(n, record, t('未能读取图片'));
+        if (stageOnly) record.staged = true;
+        else {
+          if (!result) throw Error(t('未能读取图片'));
+          record.blob = result;
+          record.phase = 'reading';
         }
-        if (record.prefetch) record.skipped = true;
-        else
-          record.error = /timeout|timed out/i.test(error?.message)
-            ? t('图片加载超时，请重试。')
-            : error?.message || t('未能读取图片');
-      } finally {
         clearTimeout(record.stall);
+        record.pending = false;
+        schedule();
+      } catch (error) {
+        if (!current()) return;
+        if (!active()) return discard(n);
+        const message = /timeout|timed out/i.test(error?.message)
+          ? t('图片加载超时，请重试。')
+          : error?.message || t('未能读取图片');
+        const limited =
+          [429, 509].includes(Number(error?.status ?? error?.code)) ||
+          /\b(?:429|509)\b|quota[_ ](?:exhausted|reached)|too many requests|访问过于频繁|图片(?:配额|额度)已用完|(?:リクエスト回数|閲覧上限).*達し/i.test(
+            message
+          );
+        fail(n, record, message, limited);
       }
-      record.pending = false;
-      schedule();
     }
-    fetchImage();
+    if (disk) record.read = () => fetchImage(false);
+    fetchImage(disk);
     return record;
   }
+  function promote(record) {
+    if (!record.prefetch) return;
+    record.prefetch = false;
+    // 单纯改变闭包返回值不足以重新排序。即使没有第二个订阅，也要立刻抢占前台预留槽。
+    if (record.pending) window.dispatchEvent(new Event('shiori:priority'));
+    if (record.stageOnly && record.pending) record.read();
+  }
+
   function showFlow(record) {
     const status = record.node.querySelector('.er-loading');
     if (!status) return;
     const { received, total, speed } = record.flow || {};
     const meter = status.querySelector('progress');
-    const captions = status.querySelector('small');
     const pct = status.querySelector('strong');
-    if (received == null) return;
+    const reading = record.phase === 'reading',
+      decoding = record.phase === 'decoding';
+    const known = !decoding && total > 0;
+    status.dataset.phase = record.phase;
+    status.classList.toggle('er-indeterminate', !known);
     const mb = (bytes) => (bytes / MiB).toFixed(2);
-    let line = t('已收 {0} MB', mb(received));
-    if (total > 0) {
+    let line = received == null ? t('正在连接…') : t('已收 {0} MB', mb(received));
+    if (known) {
       meter.value = clamp(received / total, 0, 1);
+      status.style.setProperty('--er-offset', 100 * (1 - meter.value));
       pct.textContent = Math.floor(meter.value * 100) + '%';
       line = `${mb(received)} / ${mb(total)} MB`;
     } else {
       meter.removeAttribute('value');
       pct.textContent = '';
     }
-    if (Number.isFinite(speed) && speed >= 0)
-      line += speed >= MiB ? ` · ${mb(speed)} MB/s` : ` · ${(speed / 1024).toFixed(1)} KB/s`;
-    captions.textContent = line;
-    status.classList.add('er-report');
+    const rate =
+      Number.isFinite(speed) && speed >= 0
+        ? speed >= MiB
+          ? ` · ${mb(speed)} MB/s`
+          : ` · ${(speed / 1024).toFixed(1)} KB/s`
+        : '';
+    // 窄槽优先在速率前换行，不把数字和 MB 单位断在两行。
+    const caption = status.querySelector('small');
+    caption.firstElementChild.textContent = decoding ? t('正在解码…') : reading ? t('正在读取…') : line;
+    caption.lastElementChild.textContent = decoding || reading ? '' : rate;
+    // 本地热图常在一个绘制周期内解完，无传输事件时保留卡片的短暂防闪延迟。
+    if (received != null) status.classList.add('er-report');
   }
   function mount(n, record) {
     const node = document.createElement('div');
     node.className = 'er-page';
     node.dataset.page = n;
-    if (!record.decoded) {
+    record.node = node;
+    if (record.decoded) reveal(record);
+    else if (!record.error) {
       const loading = t('正在加载第 {0} 页', n);
-      node.innerHTML = `<div class="er-loading" role="status"><div>${loading}<strong></strong></div><progress aria-label="${loading}" max="1"></progress><small></small></div>`;
-      if (held.length)
-        node.querySelector('small').textContent =
+      // SVG 只负责绘制，隐藏的原生 progress 负责辅助技术。标题、传输和旧帧页码
+      // 分属不同节点，更新字节数绝不覆盖当前仍在显示哪一页的提示。
+      node.innerHTML =
+        `<div class="er-loading" role="status"><div>${loading}</div>` +
+        '<span class="er-ring"><svg viewBox="0 0 48 48" aria-hidden="true">' +
+        '<circle cx="24" cy="24" r="21"/><circle class="er-arc" cx="24" cy="24" r="21" pathLength="100"/>' +
+        '</svg><strong></strong></span>' +
+        `<progress aria-label="${loading}" max="1"></progress><small><span></span><span></span></small></div>`;
+      if (held.length) {
+        const note = document.createElement('span');
+        note.className = 'er-hold-note';
+        note.textContent =
           held.length === 1
             ? t('当前画面：第 {0} 页', held[0].n)
             : t('当前画面：第 {0}–{1} 页', held[0].n, held[1].n);
+        node.firstElementChild.append(note);
+      }
+      showFlow(record);
     }
-    record.node = node;
-    if (record.decoded) reveal(record);
-    else if (record.flow) showFlow(record);
     stage.append(node);
   }
   function reveal(record) {
+    record.phase = 'ready';
     record.node.classList.add('er-ready');
     record.node.replaceChildren(record.image);
   }
@@ -647,29 +792,27 @@ export function openReader({
       img.draggable = false;
       img.decoding = 'async';
       img.src = record.url = URL.createObjectURL(blob);
+      record.phase = 'decoding';
+      if (node) showFlow(record);
+      // decode 没有 AbortSignal；20 秒仍未完成就让出重试入口。必须同时核验图片
+      // 身份和当前记录，尤其是同页先卸载、再从压缩缓存重新解码的情况。
+      const current = () => owns(n, record) && record.image === img;
+      record.watchdog = setTimeout(() => {
+        if (current()) fail(n, record, t('解码超时，请重试。'));
+      }, 20000);
       img.decode().then(
         () => {
-          if (record.image !== img) return;
+          if (!current()) return;
+          clearTimeout(record.watchdog);
           sizes.set(n, { w: img.naturalWidth, h: img.naturalHeight });
           record.decoded = true;
-          if (!record.node && img.naturalWidth * img.naturalHeight > 8_000_000) {
-            // 超大原图只保留尺寸和压缩数据，不长时间占用预热位图内存。
-            record.cold = true;
-            unmount(record);
-          }
+          record.phase = 'ready';
           if (record.node) reveal(record);
-          if (record.node || (strip() && boxes.has(n))) {
-            // 补齐宽高时固定视口顶部的实际像素，而非按比例搬动已经读过的行。
-            const a = anchor(width / 2, 0);
-            if (a && a.n === n && strip()) a.v *= boxes.get(n).h / ((boxes.get(n).w * size(n).h) / size(n).w);
-            arrange(a);
-          }
+          if (strip() && boxes.has(n)) scheduleLayout();
+          else if (record.node) arrange(anchor(width / 2, 0));
         },
         () => {
-          if (record.image !== img) return;
-          record.error = t('图片损坏或格式不支持，请重新加载。');
-          paint(n, record);
-          schedule();
+          if (current()) fail(n, record, t('图片损坏或格式不支持，请重新加载。'));
         }
       );
     }
@@ -702,13 +845,13 @@ export function openReader({
     style.transform = `translate(${x}px, ${y}px)`;
   }
 
-  let visible = [],
-    prefetchReady = false;
   function populate(numbers) {
     const first = numbers[0],
       last = numbers.at(-1);
-    if (visible[0] !== first || visible.at(-1) !== last) {
-      visible = numbers;
+    if (!sameGroup(target, numbers)) {
+      ++epoch;
+      target = numbers;
+      restoreFrame();
       prefetchReady = false;
       clearTimeout(prefetchTimer);
       prefetchTimer = setTimeout(() => {
@@ -719,7 +862,6 @@ export function openReader({
     const warm = Math.min(opt.preload, opt.layout === 'double' ? 2 : 1);
     let pending = 0,
       visiblePending = 0,
-      failed = false,
       retained = 0;
     for (const [n, rec] of cache) {
       if (n < first || n > last) {
@@ -732,14 +874,13 @@ export function openReader({
           discard(n);
           continue;
         }
-        // 条漫在接缝处来回滚动时不反复解码上一页。仅保留一张普通尺寸的
-        // 位图，避免长条原图或打开超高预读页数使解码内存不断增长。
+        // 条漫在接缝处来回滚动时保留一张普通位图；不把超大原图长期留在窗口外。
         if (strip() && warm && n === first - 1 && rec.decoded && size(n).w * size(n).h <= 8_000_000) {
           rec.node?.remove();
           rec.node = rec.drawn = null;
         } else if (rec.node || (rec.url && (n < first || n > last + warm))) unmount(rec);
-        if (rec.blob && !rec.url && retained + rec.blob.size > 40 * MiB) {
-          // Book 已将整页放入本机缓存。只记住预读已完成，真正翻到时再按需取回。
+        const near = n > last && n <= last + warm;
+        if (!near && rec.blob && !rec.url && retained + rec.blob.size > 40 * MiB) {
           rec.blob = null;
           rec.staged = true;
         }
@@ -749,38 +890,50 @@ export function openReader({
         pending++;
         if (n >= first && n <= last) visiblePending++;
       }
-      if (rec.skipped) failed = true;
     }
     for (const n of numbers) {
       let rec = cache.get(n);
-      if (rec?.skipped || rec?.staged) {
+      if (rec?.skipUntil || rec?.staged) {
         discard(n);
         rec = null;
       }
-      // 两个预读请求在途时，也不能让新跳转的可见页等它们结束。
+      // 可见页不排在预读之后。新组认领原记录后再提级，保留在途解码及其看门狗。
       if (!rec && visiblePending < 2) {
         rec = request(n);
         visiblePending++;
         pending++;
       }
       if (!rec) continue;
-      rec.prefetch = false;
+      rec.epoch = epoch;
+      promote(rec);
       if (!rec.node) mount(n, rec);
       place(rec, boxes.get(n));
       paint(n, rec);
     }
-    if (held.length && numbers.every((n) => cache.get(n)?.decoded)) releaseFrame();
-    if (!prefetchReady || failed || numbers.some((n) => !cache.get(n)?.decoded)) return;
-    // 普通画质长距离预读允许两页并行；小范围或原图只取一页，避免挤占当前页带宽。
-    // 只有下一组可提前解码，长书其余几十页只留压缩数据。
+    commit();
+    if (!prefetchReady || performance.now() < quotaUntil || numbers.some((n) => !cache.get(n)?.decoded))
+      return;
+    // 距离决定阶段而不是份数：下一组保留可直接挂载的图片，更远处只占磁盘。
+    // 不提供 stage 的独立阅读器仍按原来的 30 页窗口加载压缩 Blob。
     const slots = opt.preload >= 4 && !opt.original ? 2 : 1;
     for (let n = last + 1; n <= Math.min(last + opt.preload, pages); n++) {
+      const near = n <= last + warm;
       let rec = cache.get(n);
+      if (rec?.skipUntil > performance.now()) continue;
+      if (rec?.skipUntil || (rec?.staged && near && stageFile)) {
+        discard(n);
+        rec = null;
+      }
       if (!rec && pending < slots) {
-        rec = request(n, true);
+        rec = request(n, true, false, !!stageFile && !near);
         pending++;
       }
-      if (rec?.blob && !rec.cold && n <= last + warm && rec.blob.size < 8 * MiB) paint(n, rec);
+      if (near && rec?.stageOnly && rec.pending) rec.read();
+      // 不按文件字节数猜测解码成本；预热严格限于下一组，退出此范围立即撤销位图。
+      if (near && rec?.blob) {
+        rec.prefetch = true;
+        paint(n, rec);
+      }
     }
   }
 
@@ -806,8 +959,12 @@ export function openReader({
   function pagedLayout() {
     const range = spread(page, pages, opt);
     if (opt.rtl) range.reverse();
-    const w = range.reduce((s, n) => s + size(n).w, 0);
-    const h = Math.max(...range.map((n) => size(n).h));
+    // 另一页还没准备好时，用已知页镜像出等宽空位，避免横图把重试卡压住。
+    // 两页齐备后再按各自真实像素拼接，不强迫不同尺寸的图片等宽。
+    const available = range.find((n) => cache.get(n)?.decoded);
+    const dimension = (n) => size(available && !cache.get(n)?.decoded ? available : n);
+    const w = range.reduce((s, n) => s + dimension(n).w, 0);
+    const h = Math.max(...range.map((n) => dimension(n).h));
     scale =
       zoom *
       (opt.fit === 'actual'
@@ -819,8 +976,8 @@ export function openReader({
     extentH = Math.max(height, h * scale);
     let x = (extentW - w * scale) / 2;
     for (const n of range) {
-      const bw = size(n).w * scale,
-        bh = size(n).h * scale;
+      const bw = dimension(n).w * scale,
+        bh = dimension(n).h * scale;
       boxes.set(n, { x, y: (extentH - bh) / 2, w: bw, h: bh });
       x += bw;
     }
@@ -846,6 +1003,7 @@ export function openReader({
     scale = zoom;
   }
   function arrange(a) {
+    layoutDirty = false;
     width = screen.clientWidth;
     height = screen.clientHeight;
     if (!width || !height) return;
@@ -866,11 +1024,28 @@ export function openReader({
     }
     update();
   }
+  // 一帧内多张条漫解码完成、窗口或工具栏改变大小时只重新排一次。锚点在执行
+  // 前才读取，保留这一帧刚滚过的距离。宽高比回填固定顶部像素，resize 仍按比例。
+  let layoutDirty = false;
+  function scheduleLayout() {
+    layoutDirty = true;
+    schedule();
+  }
   function schedule() {
     if (!frame && !lifetime.signal.aborted)
       frame = requestAnimationFrame(() => {
         frame = null;
-        update();
+        if (!layoutDirty) return update();
+        const a = anchor(width / 2, 0);
+        if (a) {
+          a.dx = screen.clientWidth / 2;
+          if (strip()) {
+            const old = boxes.get(a.n),
+              actual = size(a.n);
+            a.v *= old.h / ((old.w * actual.h) / actual.w);
+          }
+        }
+        arrange(a);
       });
   }
   function update() {
@@ -954,14 +1129,23 @@ export function openReader({
     apply();
     saveSettings(patch);
   }
-  function go(n) {
-    brake();
-    if (!strip() && spread(page, pages, opt)[0] !== spread(n, pages, opt)[0]) retainFrame();
-    page = clamp(Math.round(n), 1, pages);
+  function go(n, instant = false, wheel = false) {
+    if (!wheel) resetGesture();
+    entrance?.cancel();
+    const next = clamp(Math.round(n), 1, pages);
+    const now = performance.now();
+    direction = 0;
+    if (!strip() && spread(page, pages, opt)[0] !== spread(next, pages, opt)[0]) {
+      retainFrame();
+      // 再次翻页时优先跟手；拖轨和合包刻度也不能排队播放中间动画。
+      if (!instant && now - lastTurn > 135) direction = Math.sign(next - page);
+      lastTurn = now;
+    }
+    page = next;
     resetZoom(strip() ? zoom : 1);
     arrange();
   }
-  function turn(direction, steps = 1) {
+  function turn(direction, steps = 1, wheel = false) {
     const first = spread(page, pages, opt)[0];
     const double = opt.layout === 'double';
     const solo = double && opt.soloCover;
@@ -970,7 +1154,7 @@ export function openReader({
       first + direction * steps * (double ? 2 : 1) - (solo && first === 1 && direction > 0 ? 1 : 0);
     const next = spread(clamp(target, 1, pages), pages, opt)[0];
     if (next === first) return say(direction < 0 ? t('已是第一页') : t('已是最后一页'));
-    go(next);
+    go(next, steps > 1, wheel);
   }
   function mark() {
     const saved = toggleBookmark(page);
@@ -1003,6 +1187,8 @@ export function openReader({
   function hiding(state) {
     popup();
     rail.clearPeek();
+    // 位移动画还在播放时也不可让 Tab 落在离屏按钮上。F / Tab 仍由画布接管。
+    find('.er-top').inert = find('.er-bottom').inert = state;
     view.classList.toggle('er-quiet', state);
     focus();
   }
@@ -1013,7 +1199,7 @@ export function openReader({
     zoom = targetZoom = value;
   }
   function magnify(factor, dx, dy) {
-    brake();
+    resetGesture();
     cancelAnimationFrame(zoomFrame);
     targetZoom = clamp(targetZoom * factor, 0.25, 8);
     const a = anchor(dx, dy);
@@ -1028,12 +1214,14 @@ export function openReader({
     zoomFrame = requestAnimationFrame(tick);
   }
   function reset() {
+    resetGesture();
     const a = strip() ? anchor() : null;
     resetZoom();
     arrange(a);
   }
   function layout(id) {
     releaseFrame();
+    entrance?.cancel();
     change({ layout: id });
     resetZoom();
     go(page);
@@ -1061,8 +1249,8 @@ export function openReader({
     }
   }
   function planAuto() {
-    if (!active() || visible.some((n) => cache.get(n)?.error)) return setAuto(false);
-    if (!visible.length || !visible.every((n) => cache.get(n)?.decoded)) {
+    if (!active() || target.some((n) => cache.get(n)?.error)) return setAuto(false);
+    if (!target.length || !target.every((n) => cache.get(n)?.decoded)) {
       clearTimeout(autoTimer);
       autoTimer = null;
       return;
@@ -1080,6 +1268,8 @@ export function openReader({
     }, opt.readSeconds * 1000);
   }
   on(view, 'pointerdown', (e) => {
+    resetGesture();
+    entrance?.cancel();
     if (e.target.closest('button') !== ctl.auto) setAuto(false);
   });
 
@@ -1126,6 +1316,8 @@ export function openReader({
   });
   for (const id of ['rtl', 'soloCover'])
     on(ctl[id], 'change', () => {
+      releaseFrame();
+      resetGesture();
       change({ [id]: ctl[id].checked });
       if (!strip()) go(page);
     });
@@ -1147,7 +1339,7 @@ export function openReader({
   });
   on(slider, 'change', () => {
     scrubbing = false;
-    go(Number(slider.value));
+    go(Number(slider.value), true);
     if (slider.matches(':focus-visible') === false) focus();
   });
   on(slider, 'pointercancel', () => {
@@ -1168,7 +1360,7 @@ export function openReader({
   const quiet = () => view.classList.contains('er-quiet');
   const flip = (i) => turn(opt.rtl ? -i : i);
   function vertical(sign, screenful) {
-    brake();
+    resetGesture();
     if (strip() || (sign > 0 ? screen.scrollTop < extentH - height - 1 : screen.scrollTop > 1)) {
       screen.scrollBy({
         top: sign * (screenful ? height * 0.88 : 75),
@@ -1177,6 +1369,7 @@ export function openReader({
     } else turn(sign);
   }
   on(view, 'keydown', (e) => {
+    if (e.key === 'Control') resetGesture();
     if (e.altKey || e.metaKey || e.isComposing) return;
     if (!['a', 'f', 'f10'].includes(e.key.toLowerCase())) setAuto(false);
     if (e.target === field) {
@@ -1241,12 +1434,30 @@ export function openReader({
   // 对齐 Asako 1.6 的 picture/view.rs 和 motion.rs：
   // 单双页把高精度输入累计成整格，反向立即清尾；长条模式按 50ms 时间常数
   // 追赶累计距离。剩余量是“还要走几像素”，虚拟窗口换原点时不改变它。
-  let wheelAt = 0,
+  let wheelAt = -Infinity,
+    pixels = false,
+    wheelSign = 0,
+    wheelMode = 0,
     wheelSum = 0,
     motionFrame = 0,
     distance = 0,
     tickAt = 0;
   const samples = [];
+  function resetGesture() {
+    brake();
+    wheelAt = -Infinity;
+    wheelSum = wheelSign = 0;
+    pixels = false;
+  }
+  on(window, 'keyup', (e) => {
+    if (e.key === 'Control') resetGesture();
+  });
+  on(window, 'blur', () => {
+    resetGesture();
+    resetZoom(zoom);
+    drag = pinch = null;
+    touches.clear();
+  });
   function brake() {
     cancelAnimationFrame(motionFrame);
     motionFrame = distance = 0;
@@ -1296,9 +1507,17 @@ export function openReader({
       setAuto(false);
       if (!e.deltaY || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
       const dy = e.deltaY;
-      // WebView2 不提供 Windows 每格行数。识别常见的 100/120px 鼠标刻度及合包，
-      // 其余像素输入按原生看图器的 80px 一页累计；条漫保留触控板的原始像素和惯性。
-      const unit = dy % 100 === 0 ? 100 : dy % 120 === 0 ? 120 : 0;
+      // WebView2 不提供设备类型。手势中已出现细粒度像素流时，即使某次恰好
+      // 收到 100/120px，也仍按触控板处理；离散刻度与合包单独计算，不吞整格。
+      const now = performance.now();
+      if (now - wheelAt > 240 || wheelSign * dy < 0 || wheelMode !== e.deltaMode) resetGesture();
+      wheelMode = e.deltaMode;
+      wheelAt = now;
+      wheelSign = Math.sign(dy);
+      const tick = dy % 100 === 0 ? 100 : dy % 120 === 0 ? 120 : 0;
+      if (e.deltaMode) pixels = false;
+      else if (!tick || e.deltaX) pixels = true;
+      const unit = pixels ? 0 : tick;
       const count = e.deltaMode === 1 ? dy / 3 : e.deltaMode === 2 ? dy : dy / (unit || 80);
       if (e.ctrlKey) {
         e.preventDefault();
@@ -1306,7 +1525,6 @@ export function openReader({
         magnify(2 ** (-clamp(count, -5, 5) / 4.6), e.clientX - bounds.left, e.clientY - bounds.top);
         return;
       }
-      const now = performance.now();
       if (strip()) {
         if (!e.deltaMode && !unit) {
           brake();
@@ -1317,13 +1535,11 @@ export function openReader({
         return;
       }
       e.preventDefault();
-      if (now - wheelAt > 300 || wheelSum * count < 0) wheelSum = 0;
-      wheelAt = now;
       wheelSum += count;
       const steps = Math.trunc(wheelSum);
       if (steps) {
         wheelSum -= steps;
-        turn(Math.sign(steps), Math.abs(steps));
+        turn(Math.sign(steps), Math.abs(steps), true);
       }
     },
     { passive: false }
@@ -1342,7 +1558,6 @@ export function openReader({
     };
   }
   on(screen, 'pointerdown', (e) => {
-    brake();
     if (e.button !== 0 || e.target.closest('button')) return;
     if (!options.hidden || !marks.hidden) {
       popup();
@@ -1403,9 +1618,9 @@ export function openReader({
     rail.activity();
     if (active()) schedule();
     else {
-      brake();
+      resetGesture();
       setAuto(false);
-      for (const [n, rec] of cache) if (rec.pending && !visible.includes(n)) discard(n);
+      for (const [n, rec] of cache) if (rec.pending && !target.includes(n)) discard(n);
     }
   }
   on(window, 'asako:active', activity);
@@ -1420,9 +1635,7 @@ export function openReader({
   host?.addEventListener('message', context);
   const observer = new ResizeObserver(() => {
     if (screen.clientWidth === width && screen.clientHeight === height) return;
-    const a = anchor(width / 2, 0);
-    if (a) a.dx = screen.clientWidth / 2;
-    arrange(a);
+    scheduleLayout();
   });
   apply();
   hiding(immersive);
@@ -1430,6 +1643,8 @@ export function openReader({
   observer.observe(screen);
   return () => {
     lifetime.abort();
+    ++epoch;
+    entrance?.cancel();
     brake();
     rail.destroy();
     releaseFrame();

@@ -146,31 +146,35 @@ export function editGalleryFilters(r, categories, apply) {
   language.setAttribute('aria-label', t('画廊语言'));
   let mask = r.exclude || 0;
   const picker = h('div', 'category-picker');
+  // 十个按钮和勾号只创建一次；多选、反选、右键独选均不移动键盘焦点。
   function paint() {
-    picker.replaceChildren(
-      ...categories.map(([id, en, title], index) => {
-        const selected = !(mask & id);
-        const b = btn(
-          title,
-          selected ? 'tick' : null,
-          () => {
-            mask ^= id;
-            paint();
-            problem('');
-            picker.children[index].focus();
-          },
-          selected ? 'active' : 'outline',
-          locale() === 'zh' ? en : title
-        );
-        b.setAttribute('aria-pressed', String(selected));
-        b.oncontextmenu = (e) => {
-          e.preventDefault();
-          mask = 1023 ^ id;
-          paint();
-        };
-        return b;
-      })
+    categories.forEach(([id], i) => {
+      const selected = !(mask & id);
+      const b = picker.children[i];
+      if (b.getAttribute('aria-pressed') === String(selected)) return;
+      b.classList.toggle('active', selected);
+      b.classList.toggle('outline', !selected);
+      b.setAttribute('aria-pressed', String(selected));
+    });
+    problem('');
+  }
+  for (const [id, en, title] of categories) {
+    const b = btn(
+      title,
+      'tick',
+      () => {
+        mask ^= id;
+        paint();
+      },
+      '',
+      locale() === 'zh' ? en : title
     );
+    b.oncontextmenu = (e) => {
+      e.preventDefault();
+      mask = 1023 ^ id;
+      paint();
+    };
+    picker.append(b);
   }
   paint();
   const min = input(t('最少页数'), r.minPages || '', 'number');

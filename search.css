@@ -10,11 +10,12 @@
 }
 .search .run-search {
   background: var(--soft);
-  color: var(--accent);
+  border-radius: var(--r-sm);
+  color: var(--accent-ink);
 }
 .search .run-search:hover {
   background: var(--accent);
-  color: var(--elevated);
+  color: var(--on-accent);
 }
 .suggestion-list .suggestion {
   padding: 9px;
@@ -28,6 +29,7 @@
   display: flex;
   justify-content: space-between;
   gap: 3px;
+  flex-wrap: wrap;
 }
 .suggestion-list:not(:empty) + .suggestion-actions {
   margin-top: 5px;
@@ -39,7 +41,7 @@
   justify-content: center;
   padding: 6px 8px;
   gap: 5px;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .quick-header {
   display: flex;
@@ -132,9 +134,15 @@
   padding-inline: 3px;
   font-size: 13px;
   gap: 3px;
+  overflow-wrap: anywhere;
+  min-height: 37px;
+  border: 1px solid var(--edge);
 }
+/* 未选中时勾号仍占位，保证日/英语切换长词不挤动相邻按钮。 */
+.gallery-filters .category-picker [aria-pressed='false'] svg { opacity: 0; }
 .gallery-filters .category-picker svg {
   width: 15px;
+  transition: opacity 120ms var(--ease);
 }
 .gallery-filters .range-row .input {
   min-width: 0;
@@ -163,8 +171,10 @@
   }
   .range-row {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 9px;
   }
+  .range-row .field { flex-wrap: wrap; }
   .range-row .field:first-child {
     width: auto;
   }
@@ -206,6 +216,7 @@
     min-width: 0;
     width: 98px;
   }
+  .suggestion-actions .btn { padding-inline: 4px; }
   .hub-open svg {
     display: none;
   }

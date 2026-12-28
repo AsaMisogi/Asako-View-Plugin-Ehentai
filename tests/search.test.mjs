@@ -143,8 +143,22 @@ for (const [locale, button, heading, apply, language, pages] of [
     await dialog.locator('.query-row select').selectOption({ label: language });
     // 第 6 和 7 项分别为 Non-H 和 Image Set；文字跟随界面，提交值保持固定。
     const categories = dialog.locator('.category-picker button');
+    await categories.evaluateAll((buttons) => {
+      window.originalCategories = buttons;
+    });
     await categories.nth(5).click({ button: 'right' });
     await categories.nth(6).click();
+    assert.deepEqual(
+      await categories.evaluateAll((buttons) =>
+        buttons.map(
+          (b, i) =>
+            b === originalCategories[i] &&
+            b.classList.contains('active') === (i === 5 || i === 6) &&
+            b.getAttribute('aria-pressed') === String(i === 5 || i === 6)
+        )
+      ),
+      Array(10).fill(true)
+    );
     const range = dialog.locator('input[type="number"]');
     await range.first().fill('20');
     await range.last().fill('60');
@@ -321,4 +335,80 @@ test('无关键词也可固定筛选，键盘从建议重放时不沿用当前�
   await tab.locator('.cats .current').filter({ hasText: '漫画' }).waitFor();
   assert.match(await tab.locator('.filter-summary').textContent(), /英语/);
   assert.deepEqual(await stored('search'), ['山间小路', '灯塔']);
+});
+
+test('隐图、版式与组合输入交错：搜索框节点、焦点、草稿和反向选区都保留', async (t) => {
+  const { tab, click } = await open(t);
+  const field = tab.locator('#query');
+  await field.fill('山间小路 蓝色');
+  await field.evaluate((el) => {
+    window.draftInput = el;
+    el.setSelectionRange(1, 5, 'backward');
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  });
+  const check = async () =>
+    assert.deepEqual(
+      await field.evaluate((el) => [
+        el === draftInput,
+        el === document.activeElement,
+        el.value,
+        el.selectionStart,
+        el.selectionEnd,
+        el.selectionDirection,
+      ]),
+      [true, true, '山间小路 蓝色', 1, 5, 'backward']
+    );
+  for (const name of ['切换到列表', '显示封面与预览', '隐藏封面与预览', '切换到网格']) {
+    await click(name, '#toolbar');
+    await check();
+  }
+  await field.press('Enter');
+  assert.equal(await tab.evaluate(() => requests.length), 1);
+  await field.evaluate((el) => el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })));
+  await check();
+  await field.press('Escape');
+  await click('Manga', '.cats');
+  assert.equal(await field.inputValue(), '山间小路 蓝色');
+  assert.equal(await field.evaluate((el) => el === draftInput), true);
+});
+
+test('搜索建议只展示 3 个固定、5 条历史和 7 个标签；组合输入和敏感词不查远端', async (t) => {
+  const { tab } = await open(t);
+  await tab.evaluate(async () => {
+    const { configure, put } = await import('/library.js');
+    const { Site } = await import('/site.js');
+    configure({ suggest: true });
+    const series = (type) => Array.from({ length: 12 }, (_, i) => 'art-' + type + i);
+    put('search', series('recent'));
+    put(
+      'quick',
+      series('quick').map((query) => ({ query }))
+    );
+    window.suggestionsSent = [];
+    Site.prototype.suggest = async (part) => {
+      suggestionsSent.push(part);
+      return series('tags');
+    };
+  });
+  const query = tab.locator('#query');
+  await query.fill('art');
+  await tab.locator('.suggestion').nth(14).waitFor();
+  const hints = await tab.locator('.suggestion').allTextContents();
+  assert.deepEqual(
+    ['quick', 'recent', 'tags'].map((key) => hints.filter((x) => x.includes(key)).length),
+    [3, 5, 7]
+  );
+  await query.evaluate((field) =>
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+  );
+  await query.fill('artist');
+  await tab.waitForTimeout(460);
+  await query.evaluate((field) =>
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+  );
+  await query.fill('favnote:private');
+  await tab.waitForTimeout(460);
+  assert.deepEqual(await tab.evaluate(() => suggestionsSent), ['art']);
+  await query.press('Escape');
+  assert.equal(await tab.locator('.suggestions').count(), 0);
 });

@@ -708,9 +708,9 @@ export const tr = translator({
     'Downloads, favorites and bookmarks will stay.',
     'ダウンロード、お気に入り、しおりは残ります。',
   ],
-  'ASV-Hentai 1.6.1 · 推荐 AsakoView 1.6.0+': [
-    'ASV-Hentai 1.6.1 · AsakoView 1.6.0+ recommended',
-    'ASV-Hentai 1.6.1 · AsakoView 1.6.0 以降を推奨',
+  'ASV-Hentai 1.6.2 · 推荐 AsakoView 1.6.0+': [
+    'ASV-Hentai 1.6.2 · AsakoView 1.6.0+ recommended',
+    'ASV-Hentai 1.6.2 · AsakoView 1.6.0 以降を推奨',
   ],
   '登录状态已改变，下载已暂停。': [
     'Sign-in changed. Downloads paused.',

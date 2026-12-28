@@ -226,6 +226,12 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
               (ordered ? 'Favorited Time' : 'Published Time') +
               '</option></select></div>' +
               list;
+            if (window.lateDates) {
+              data = data
+                .replace('Published Time', 'Favorited Time')
+                .replaceAll('2025-02-01', '')
+                .replaceAll('7 pages', '');
+            }
             if (window.manyFavorites) {
               const offset = Number(new URL(m.url).searchParams.get('next') || 0);
               data = data
@@ -247,6 +253,7 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
                 gid,
                 token,
                 filecount: '7',
+                posted: window.lateDates ? 1700000000 + gid * 86400 : undefined,
                 tags: [gid === 1 ? 'artist:atelier' : 'artist:atelier studio', 'language:chinese'],
               })),
             });
@@ -275,7 +282,25 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
               ex: !!m.cookie,
               member: m.cookie ? '123' : signedIn ? '456' : '',
             };
-          if (m.op === 'thumb') data = sample(+m.url.match(/(\d+)\.jpg/)[1]);
+          if (m.op === 'thumb') {
+            // 长度与声明一致但无法解码：会真实进入内存和 IDB，不能靠重挂 img 通过。
+            data =
+              window.badThumb === m.url
+                ? { base64: 'AAAA', size: 3, mime: 'image/png' }
+                : sample(+m.url.match(/(\d+)\.jpg/)[1]);
+          }
+          if (window.badThumb && m.op === 'text' && !m.url.includes('/g/'))
+            data = data.replace('https://ehgt.org/t/0.jpg', window.badThumb);
+          if (m.json?.method === 'gdata' && window.omitFirst) {
+            const rows = JSON.parse(data);
+            rows.gmetadata.shift();
+            data = JSON.stringify(rows);
+          }
+          if (m.op === 'text' && window.holdText?.test(m.url)) {
+            window.held.push((response = data) => dispatch({ type: 'reply', id, data: response }));
+            document.documentElement.dataset.held = window.held.length;
+            return;
+          }
           if (m.op === 'scan') data = Array.from(cache.keys());
           if (m.op === 'chunk') data = cache.get(m.page) || null;
           if (m.op === 'asset') {
@@ -299,7 +324,12 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
           if (['downloadDir', 'resetDownloadDir', 'chooseDownloadDir', 'openDir'].includes(m.op))
             data = { custom: !!window.custom, path: window.custom ? 'D:\\画册' : 'C:\\ASV\\pages' };
           if (m.op === 'download') {
-            if (window.pauseTransfers) return;
+            if (m.page === 6) document.documentElement.dataset.stageSix = 'true';
+            if (window.pauseTransfers) {
+              document.documentElement.dataset.transfer = 'ready';
+              window.transfer = (received) => dispatch({ type: 'progress', id, received, total: 1048576 });
+              return;
+            }
             cache.set(m.page, sample(m.page - 1));
             data = { size: cache.get(m.page).size };
           }
@@ -361,6 +391,21 @@ for (const [system, lang, settings, login, cancel, favorites, more, save, start]
       assert.equal(await tab.getByRole('button', { name: favorites, exact: true }).count(), 1);
     };
     await check();
+    // 横向拥挤应限制在可滚动的分类条，不能把整个 WebView 撑宽。
+    const widths = [990, 810, 620, 430, 340];
+    const fit = async (selector) => {
+      for (const width of widths) {
+        await tab.setViewportSize({ width, height: 680 });
+        const wide = await tab
+          .locator(selector)
+          .evaluateAll((nodes) =>
+            nodes.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.id || el.className),
+          );
+        assert.deepEqual(wide, [], lang + ' @ ' + width + 'px: ' + wide);
+      }
+      await tab.setViewportSize({ width: 1220, height: 820 });
+    };
+    await fit('#toolbar, .search, #page, .cards');
     const capture = async (name, selector) => {
       await tab.waitForTimeout(240);
       const path = '.work/demo-' + name + '-' + lang + '.png';
@@ -378,6 +423,7 @@ for (const [system, lang, settings, login, cancel, favorites, more, save, start]
     await tab.getByRole('menuitem', { name: save, exact: true }).waitFor();
     await capture('download');
     await tab.keyboard.press('Escape');
+    await fit('#page, .summary, .synopsis, .metrics, .details .actions');
     await tab.keyboard.press('Backspace');
     await tab.waitForSelector('.tile');
     const q = 'artist:"旅行" $& {0}';
@@ -423,6 +469,7 @@ for (const [system, lang, settings, login, cancel, favorites, more, save, start]
     await tab.getByRole('button', { name: order, pressed: true }).waitFor();
     await tab.waitForSelector('.tile img[src]');
     await capture('favorites');
+    await fit('#page, .favorite-tools, .favorite-sort');
     assert.deepEqual(errors, []);
   });
 
@@ -449,11 +496,34 @@ test('连续浏览：延迟加载下一页、超时重试、跨页去重、预�
   await tab.locator('.preview').nth(35).waitFor();
   assert.equal(await tab.locator('.preview').last().innerText(), '36');
   assert.equal(await tab.evaluate(() => calls.filter((m) => m.url?.includes('p=1')).length), 1);
+  // 自动追加后最后一行还在缓冲区外；滚到那里再记录实际可见锚点。
+  await tab.locator('.preview').last().scrollIntoViewIfNeeded();
+  await tab.locator('.preview:last-child img.ready').waitFor();
+  const anchor = await tab.evaluate(() => {
+    const el = document.querySelector('.preview:last-child');
+    window.retained = [el, el.parentElement, el.querySelector('img'), el.querySelector('img').src];
+    return document.querySelector('#page').scrollTop;
+  });
   await tab.locator('.preview').last().click();
   await tab.waitForSelector('.er-stage [data-page="36"] img');
   await tab.locator('[data-r="back"]').click();
   assert.equal(await tab.locator('.preview').count(), 36);
   assert.ok(await tab.locator('#page').evaluate((el) => el.scrollTop > 500));
+  assert.equal(await tab.locator('#page').evaluate((el) => el.scrollTop), anchor);
+  assert.ok(
+    await tab.evaluate(async () => {
+      const [el, list, image, url] = retained;
+      await image.decode();
+      return (
+        document.activeElement === el &&
+        list === document.querySelector('.previews') &&
+        image === el.querySelector('img') &&
+        image.src === url &&
+        image.naturalWidth > 0
+      );
+    }),
+  );
+  await tab.getByRole('button', { name: '继续阅读 · 36' }).waitFor();
   await click('返回', '#toolbar');
   await tab.locator('.tile').nth(10).waitFor();
   assert.equal(await tab.locator('.tile').count(), 11);
@@ -786,8 +856,21 @@ test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅�
   });
   await click('下载', '.synopsis');
   await click('下载管理', '#rail');
+  await tab.waitForSelector('[data-transfer]', { state: 'attached' });
+  await tab.evaluate(() => {
+    window.jobRefs = [...document.querySelector('.job').children];
+    for (let i = 1; i <= 8; i++) transfer(i * 65536);
+  });
+  await tab
+    .locator('.job')
+    .getByText(/50%.*B\/s/)
+    .waitFor();
+  assert.ok(
+    await tab.evaluate(() => jobRefs.every((n, i) => n === document.querySelector('.job').children[i])),
+  );
   await shot('jobs');
   await click('暂停');
+  await tab.locator('.all-jobs[title="继续未完成"][aria-label="继续未完成"]').waitFor();
   await tab.evaluate(() => {
     window.pauseTransfers = false;
   });
@@ -1021,5 +1104,307 @@ test('真实 SDK 对接 web_login：未登录时 EX 回退、取消、超时、�
   await click('退出登录');
   await click('清除会话');
   await tab.getByRole('button', { name: '登录', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+// 人为扣住站点回复，分别检查点击同帧、80ms 之后和收到回包后的外壳。
+test('常驻壳：冷切分类、快捷同步、详情和双向切站不重建侧栏或丢滚动', async (t) => {
+  const { tab, click, errors, shot } = await mount(t);
+  await tab.setViewportSize({ width: 990, height: 520 });
+  const state = await tab.evaluate(() => {
+    window.held = [];
+    window.holdText = /f_cats=/;
+    const list = document.querySelector('.rail-items');
+    list.scrollTop = 133;
+    window.fixed = ['#rail', '.rail-items', '#toolbar', '#query', '.cats', '.site-selector', '.switch'].map(
+      (s) => [s, document.querySelector(s)],
+    );
+    document.querySelector('.cats [title=Manga]').click();
+    return [
+      list.scrollTop,
+      document.querySelector('.cats .current').title,
+      document.querySelector('.cats').offsetHeight > 0,
+      !!document.querySelector('.ghost'),
+    ];
+  });
+  assert.deepEqual(state, [133, 'Manga', true, false]);
+  const check = async () => {
+    assert.ok(
+      await tab.evaluate(() =>
+        fixed.every(
+          ([selector, el]) =>
+            (selector === '.cats' && document.querySelector('.details')) ||
+            document.querySelector(selector) === el,
+        ),
+      ),
+    );
+    assert.equal(await tab.locator('.rail-items').evaluate((el) => el.scrollTop), 133);
+  };
+  await tab.waitForSelector('[data-held="1"]', { state: 'attached' });
+  await tab.waitForSelector('.skeleton .ghost .meta');
+  await check();
+  await shot('stage-b-skeleton');
+  await click('Non-H', '.cats');
+  await tab.waitForSelector('[data-held="2"]', { state: 'attached' });
+  await tab.evaluate(() => {
+    holdText = null;
+    held[1]();
+    held[0]();
+  });
+  await tab.locator('button.tile').first().waitFor();
+  assert.equal(await tab.locator('.cats .current').getAttribute('title'), 'Non-H');
+  await check();
+  await tab.evaluate(() => {
+    const key = 'shiori.1.quick';
+    const publish = (items) => {
+      localStorage.setItem(key, JSON.stringify(items));
+      dispatchEvent(new StorageEvent('storage', { key }));
+    };
+    const q = { query: '', feed: 'home', exclude: 767 };
+    publish([q]);
+    window.fixed.push(['.shortcut', document.querySelector('.shortcut')]);
+    publish([{ ...q, name: '测试重命名' }, { query: '山' }]);
+    window.holdText = /\/g\//;
+  });
+  assert.equal(await tab.locator('.pin-search').textContent(), '取消固定');
+  assert.equal(await tab.locator('.shortcut').first().textContent(), '测试重命名');
+  await check();
+  await tab.locator('button.tile').first().click();
+  await tab.waitForSelector('[data-held="3"]', { state: 'attached' });
+  assert.equal(await tab.locator('.summary h1').textContent(), titles[0]);
+  await tab.locator('.summary .cover img.ready').waitFor();
+  await check();
+  await tab.evaluate(() => {
+    holdText = null;
+    held[2]();
+  });
+  await tab.waitForSelector('.preview');
+  await click('返回', '#toolbar');
+  await check();
+  await click('切换到 ExHentai', '#rail');
+  await tab.getByText('登录后访问 ExHentai').waitFor();
+  await check();
+  await click('切换到 E-Hentai', '#rail');
+  await tab.waitForSelector('button.tile');
+  await check();
+  assert.equal(await tab.locator('.site-selector [aria-pressed=true]').textContent(), 'E-Hentai');
+  await tab.setViewportSize({ width: 810, height: 580 });
+  await click('导航菜单');
+  assert.equal(await tab.locator('.hamburger').getAttribute('aria-expanded'), 'true');
+  await tab.keyboard.press('Escape');
+  assert.ok(
+    await tab
+      .locator('.hamburger')
+      .evaluate(
+        (b) =>
+          document.activeElement === b &&
+          b.getAttribute('aria-expanded') === 'false' &&
+          b.getAttribute('aria-controls') === 'rail',
+      ),
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('详情标签 A→B→A：忽略迟到的第一次磁力结果，保留原按钮', async (t) => {
+  const { tab, click, errors } = await mount(t);
+  await tab.locator('button.tile').first().click();
+  await tab.waitForSelector('.preview');
+  // 模拟已进入解析阶段、无法取消的请求，单靠 SDK 的 abort 不能使测试通过。
+  await tab.evaluate(async () => {
+    const { Site } = await import('/site.js');
+    window.jobs = [];
+    Site.prototype.torrents = (book, signal) => new Promise((resolve) => jobs.push({ resolve, signal }));
+    window.savedButtons = [...document.querySelectorAll('.details .tabs button')];
+  });
+  await click('磁力', '.tabs');
+  await click('评论', '.tabs');
+  await click('磁力', '.tabs');
+  assert.deepEqual(await tab.evaluate(() => jobs.map((x) => x.signal.aborted)), [true, false]);
+  await tab.evaluate(() => jobs[1].resolve([{ title: '新结果' }]));
+  await tab.getByText('新结果').waitFor();
+  await tab.evaluate(() => jobs[0].resolve([{ title: '旧结果' }]));
+  assert.equal(await tab.locator('.tab-body strong').textContent(), '新结果');
+  assert.ok(
+    await tab.evaluate(() => savedButtons.every((b, i) => document.querySelector('.tabs').children[i] === b)),
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('封面解码失败后原位重试：清掉两级坏缓存再取图，不能触发详情', async (t) => {
+  const { tab, click, errors } = await mount(t);
+  await tab.evaluate(() => {
+    window.badThumb = 'https://ehgt.org/t/914.jpg';
+  });
+  await click('重新载入');
+  const retry = tab.locator('button.tile .thumb-retry');
+  await retry.waitFor();
+  await tab.evaluate(() => {
+    window.badThumb = null;
+    window.tile = document.querySelector('button.tile');
+  });
+  await retry.press('Enter');
+  await tab.locator('button.tile').first().locator('img.ready').waitFor();
+  assert.equal(await tab.evaluate(() => calls.filter((m) => m.url?.endsWith('/914.jpg')).length), 2);
+  assert.ok(await tab.evaluate(() => tile.isConnected && tile.querySelector('img').naturalWidth > 0));
+  assert.equal(await tab.locator('.details,.thumb-retry').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('标签核对部分失败只重补漏项，不重取列表或重建其余卡片', async (t) => {
+  const { tab, click, errors } = await mount(t);
+  await tab.evaluate(async () => {
+    window.omitFirst = true;
+    (await import('/library.js')).configure({ blockedTags: 'artist:no-match' });
+  });
+  await click('重新载入');
+  await tab.locator('.list-notice button').getByText(/重试/).waitFor();
+  assert.equal(await tab.locator('button.tile').count(), 9);
+  await tab.evaluate(() => {
+    window.omitFirst = false;
+    window.old = document.querySelector('button.tile');
+    calls.length = 0;
+  });
+  await tab.locator('.list-notice button').click();
+  await tab.locator('button.tile').nth(9).waitFor();
+  assert.deepEqual(
+    await tab.evaluate(() =>
+      calls.filter((c) => c.op === 'text').map((c) => c.json?.gidlist.map(([gid]) => gid)),
+    ),
+    [[1]],
+  );
+  assert.ok(await tab.evaluate(() => document.querySelectorAll('button.tile')[1] === old));
+  assert.deepEqual(errors, []);
+});
+
+test('本地历史：按书键搜索、原位续读、定向设置与单行移除均保留相邻节点', async (t) => {
+  const { tab, click, errors } = await mount(t);
+  await tab.evaluate(async () => {
+    const { patchBook, configure } = await import('/library.js');
+    configure({ preload: 0 });
+    for (let i = 1; i <= 12; i++) {
+      const item = {
+        site: 'eh',
+        gid: i,
+        token: 'afecef1234',
+        title: '旅途 ' + i,
+        pages: 7,
+        cover: 'https://ehgt.org/t/' + i + '.jpg',
+      };
+      patchBook(item, { page: 1, seen: i });
+    }
+  });
+  await click('阅读历史', '#rail');
+  const local = tab.getByPlaceholder('在此查找');
+  await tab.evaluate(() => {
+    window.lastRow = document.querySelector('.book-row:last-child');
+  });
+  await local.evaluate((field) => {
+    field.dispatchEvent(new CompositionEvent('compositionstart'));
+    field.value = '旅途 1';
+    field.dispatchEvent(new InputEvent('input', { isComposing: true }));
+  });
+  await tab.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await tab.locator('.book-row').count(), 12);
+  await local.evaluate((field) => field.dispatchEvent(new CompositionEvent('compositionend')));
+  await tab.locator('.book-row').nth(4).waitFor({ state: 'detached' });
+  assert.equal(await tab.locator('.book-row').count(), 4);
+  await local.fill('');
+  await tab.locator('.book-row').nth(11).waitFor();
+  await tab.locator('.book-row').last().scrollIntoViewIfNeeded();
+  const top = await tab.evaluate(() => document.querySelector('#page').scrollTop);
+  assert.ok(top > 500);
+  await tab.locator('.book-row').last().getByText('续读 1').click();
+  await tab.waitForSelector('.er-stage img');
+  await tab.keyboard.press('ArrowRight');
+  await tab.waitForSelector('.er-stage [data-page="2"] img');
+  await tab.locator('[data-r="back"]').click();
+  assert.equal(await tab.locator('#page').evaluate((el) => el.scrollTop), top);
+  assert.equal(await tab.locator('.book-row').count(), 12);
+  await tab.locator('.book-row').last().getByText('续读 2').waitFor();
+  await click('设置', '#rail');
+  await tab.locator('dialog select:has(option[value="210"])').selectOption('210');
+  await tab.locator('dialog select:has(option[value="double"])').selectOption('double');
+  await click('完成', 'dialog');
+  await tab.waitForSelector('#shell[style*="210px"]');
+  await tab.locator('.book-row').nth(10).getByRole('button', { name: '移除历史' }).click();
+  await tab.locator('.book-row').nth(11).waitFor({ state: 'detached' });
+  assert.equal(await tab.locator('.book-row').count(), 11);
+  assert.equal(await tab.locator('.heading .count').textContent(), '11');
+  assert.ok(await tab.evaluate(() => document.querySelector('.book-row:last-child') === lastRow));
+  assert.deepEqual(errors, []);
+});
+
+test('阅读器接线：仅当前页与下一页回读图像，远页预读只落盘', async (t) => {
+  const { tab, click, errors } = await mount(t);
+  await tab.locator('button.tile').first().click();
+  await click('开始阅读');
+  await tab.waitForSelector('html[data-stage-six]', { state: 'attached' });
+  assert.deepEqual(
+    await tab.evaluate(() => calls.filter((m) => m.op === 'chunk').map((m) => m.page)),
+    [1, 2],
+  );
+  await tab.locator('[data-r="back"]').click();
+  assert.deepEqual(errors, []);
+});
+
+test('迟到的弹窗回调不能关掉新窗口或把错误写进新窗口', async (t) => {
+  const { tab, click, errors } = await mount(t);
+  for (const fail of [true, false]) {
+    await tab.evaluate(async (fail) => {
+      const { confirm } = await import('/ui.js');
+      confirm(
+        '异步操作',
+        '离线样本',
+        '执行',
+        () =>
+          new Promise((resolve, reject) => {
+            window.finishAction = () => (fail ? reject(Error('旧错误')) : resolve());
+          }),
+      );
+    }, fail);
+    await click('执行');
+    await click('取消');
+    await click('设置', '#rail');
+    await tab.evaluate(() => finishAction());
+    assert.equal(await tab.locator('dialog[open] #modal-title').textContent(), '设置');
+    assert.equal(await tab.locator('#problem').textContent(), '');
+    await click('完成');
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('收藏日期后补：按当前发布顺序移动原卡片，保持可见锚点和窗口内位置', async (t) => {
+  const { tab, click, errors } = await mount(t, true);
+  await click('登录');
+  await click('打开登录窗口');
+  await tab.evaluate(() => {
+    completeWeb(true);
+    window.lateDates = true;
+    window.held = [];
+    window.holdText = /api\.php/;
+    localStorage.setItem('shiori.1.favoriteSort.eh', JSON.stringify({ by: 'posted', asc: false }));
+  });
+  await tab.getByRole('button', { name: '管理账号' }).waitFor();
+  await click('切换到列表');
+  await click('云端收藏', '#rail');
+  await tab.waitForSelector('[data-held="1"]', { state: 'attached' });
+  await tab.setViewportSize({ width: 900, height: 388 });
+  await tab.evaluate(() => {
+    const page = document.querySelector('#page');
+    const rows = document.querySelectorAll('button.tile');
+    window.anchor = rows[3];
+    page.scrollTop = anchor.getBoundingClientRect().top - 70;
+  });
+  await tab.locator('#toolbar.scrolled').waitFor();
+  await tab.locator('button.tile').nth(3).locator('img.ready').waitFor();
+  const y = await tab.evaluate(() => {
+    const before = anchor.getBoundingClientRect().top;
+    held[0]();
+    return before;
+  });
+  await tab.locator('button.tile').first().getByText(titles[9]).waitFor();
+  assert.deepEqual(await tab.locator('button.tile strong').allTextContents(), [...titles].reverse());
+  const actual = await tab.evaluate(() => anchor.getBoundingClientRect().top);
+  assert.ok(Math.abs(actual - y) < 1, '当前书目相对窗口位置变化：' + (actual - y));
   assert.deepEqual(errors, []);
 });

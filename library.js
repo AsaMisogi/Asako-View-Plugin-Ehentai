@@ -44,8 +44,9 @@ export const prefs = {
   ...get('prefs', {}),
 };
 export function configure(patch) {
-  Object.assign(prefs, get('prefs', {}), patch);
-  put('prefs', prefs);
+  // 存盘以其他窗口刚写入的字段为准；本窗口的站点与画廊上下文只能由本窗口切换。
+  put('prefs', { ...prefs, ...get('prefs', {}), ...patch });
+  Object.assign(prefs, patch);
 }
 export const keyOf = (b) => [b.site, b.gid, b.token].join('-');
 // 仅持久化不含查询串的封面，避免把临时签名参数写入书架或索引。
@@ -189,7 +190,7 @@ function share(key, signal, start, priority = 1, onProgress) {
     };
     signal.addEventListener('abort', leave, { once: true });
     task.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
-    if (task.clients.size > 1 && waiting.length) drain();
+    if (task.clients.size > 1) wake();
   });
 }
 
@@ -197,6 +198,12 @@ const waiting = [];
 // 每个 WebView 只有一个二进制读取槽。按块调度而不是锁住整本：
 // 翻页时当前页可排到预读页前面，图片下载和普通请求仍然可以并发。
 let readingAsset = false;
+// 动态 rank 在排队期间也会变化。原地提级没有新任务入队，不能等下一次完成事件。
+// 阅读器可独立运行，通过事件通知调度器，不强制它加载书架、站点或登录模块。
+export function wake() {
+  if (waiting.length && running < 7) drain();
+}
+window.addEventListener('shiori:priority', wake);
 function drain() {
   waiting.sort((a, b) => rank(a.priority) - rank(b.priority));
   while (window.asako.active && running < 7 && waiting.length) {
@@ -208,80 +215,107 @@ function drain() {
     if (job.binary) readingAsset = true;
     job.signal?.removeEventListener('abort', job.drop);
     ++running;
-    job
-      .run()
-      .then(job.resolve, job.reject)
-      .finally(() => {
-        --running;
-        if (job.binary) readingAsset = false;
-        drain();
-      });
+    const release = () => {
+      --running;
+      if (job.binary) readingAsset = false;
+      drain();
+    };
+    // 一个槽只对应一次宿主调用：
+    // 1. 失败（含 busy 退避）先归还槽位再通知上层，避免退避期间占着普通槽或唯一读槽；
+    // 2. 二进制块成功时先直达 invoke 回调，再让出一个微任务，保证同一本书的前台续块先回到队列。
+    job.run().then(
+      (value) => {
+        job.resolve(value);
+        if (job.binary) queueMicrotask(release);
+        else release();
+      },
+      (error) => {
+        release();
+        job.reject(error);
+      }
+    );
   }
 }
 window.addEventListener('asako:active', drain);
+function enqueue(run, binary, signal, priority, resolve, reject) {
+  if (signal?.aborted) return reject(signal.reason);
+  const job = { signal, priority, binary, run, resolve, reject };
+  job.drop = () => {
+    waiting.splice(waiting.indexOf(job), 1);
+    reject(signal.reason);
+  };
+  signal?.addEventListener('abort', job.drop, { once: true });
+  waiting.push(job);
+  drain();
+}
+
+// 翻页、切号或关闭窗口时连闹钟一起取消；正常到期也移除监听，避免长会话累积引用。
+function backoff(ms, signal) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}) {
   const authenticated = ['text', 'download'].includes(msg.op) || (msg.op === 'gallery' && !msg.offline);
   if (authenticated) signal = signal ? AbortSignal.any([session.signal, signal]) : session.signal;
-  return new Promise((resolve, reject) => {
+  const run = async () => {
+    const req = { ...msg };
+    // 仅这三个目录动作有原生文字或需要给新建目录命名。站点请求和已绑定路径与界面语言无关。
+    if (['chooseDownloadDir', 'chooseBookDir', 'prepareBook'].includes(msg.op)) req.language = locale();
+    if (authenticated) req.member = member;
+    if (msg.op === 'text' && msg.url.includes('/favorites.php') && supportsFavoriteSession())
+      req.captureSession = true;
+    if (prefs.proxy && !msg.offline) req.proxy = prefs.proxy;
+    if (manualCookie && (authenticated || msg.op === 'status') && msg.cookie == null)
+      req.cookie = manualCookie;
     signal?.throwIfAborted();
-    const job = {
-      signal,
-      priority,
-      binary: msg.op === 'readAsset',
-      resolve,
-      reject,
-      run: async () => {
-        const req = { ...msg };
-        // 仅这三个目录动作有原生文字或需要给新建目录命名。站点请求和已绑定路径与界面语言无关。
-        if (['chooseDownloadDir', 'chooseBookDir', 'prepareBook'].includes(msg.op)) req.language = locale();
-        if (authenticated) req.member = member;
-        if (msg.op === 'text' && msg.url.includes('/favorites.php') && supportsFavoriteSession())
-          req.captureSession = true;
-        if (prefs.proxy && !msg.offline) req.proxy = prefs.proxy;
-        if (manualCookie && (authenticated || msg.op === 'status') && msg.cookie == null)
-          req.cookie = manualCookie;
-        for (let attempt = 0; ; attempt++) {
-          try {
-            signal?.throwIfAborted();
-            // 后台等待期间其他标签可能刚把这本书加入下载，实际发送前再检查。
-            if (msg.op === 'evict') req.items = msg.items.filter((x) => !get('b.' + x.prefix)?.job);
-            if (msg.op === 'clear') {
-              const jobs = allBooks()
-                .filter((r) => r.job)
-                .map((r) => keyOf(r.item));
-              req.keep = [...new Set([...(msg.keep || []), ...jobs])];
-            }
-            if (msg.op === 'readAsset') {
-              return await window.asako.readAsset(msg.id, { offset: msg.offset, length: msg.length, signal });
-            }
-            const result = await window.asako.invoke(req, {
-              // 登记已经发出时仍接收编号，由 load 的 finally 释放；取消令牌仍能移除排队项。
-              signal: msg.op === 'asset' ? undefined : signal,
-              onProgress: msg.op === 'download' && onProgress ? measure(onProgress) : onProgress,
-              timeoutMs: timeoutMs ?? (['thumb', 'download'].includes(msg.op) ? 160000 : 65000),
-            });
-            if (msg.op === 'remove') {
-              forgetPages(msg.prefix);
-              await removeTracked(msg.prefix);
-            }
-            if (mutation(msg)) invalidateCatalog();
-            return result;
-          } catch (e) {
-            // 切走时宿主可能仍在清理已取消的任务。busy 发生在脚本执行前，才可安全重排。
-            // 登录事务可能在另一标签中进行。不得延迟重开窗口，也不重发密码。
-            if (['web_login', 'login'].includes(msg.op) || e.message !== 'busy' || attempt >= 4) throw e;
-            await new Promise((ok) => setTimeout(ok, 150 * (attempt + 1)));
-          }
-        }
-      },
+    // 后台等待期间其他标签可能刚把这本书加入下载，实际发送前再检查。
+    if (msg.op === 'evict') req.items = msg.items.filter((x) => !get('b.' + x.prefix)?.job);
+    if (msg.op === 'clear') {
+      const jobs = allBooks()
+        .filter((r) => r.job)
+        .map((r) => keyOf(r.item));
+      req.keep = [...new Set([...(msg.keep || []), ...jobs])];
+    }
+    if (msg.op === 'readAsset') {
+      return await window.asako.readAsset(msg.id, { offset: msg.offset, length: msg.length, signal });
+    }
+    const result = await window.asako.invoke(req, {
+      // 登记已经发出时仍接收编号，由 load 的 finally 释放；取消令牌仍能移除排队项。
+      signal: msg.op === 'asset' ? undefined : signal,
+      onProgress: msg.op === 'download' && onProgress ? measure(onProgress) : onProgress,
+      timeoutMs: timeoutMs ?? (['thumb', 'download'].includes(msg.op) ? 160000 : 65000),
+    });
+    if (msg.op === 'remove') {
+      forgetPages(msg.prefix);
+      await removeTracked(msg.prefix);
+    }
+    if (mutation(msg)) invalidateCatalog();
+    return result;
+  };
+  return new Promise((resolve, reject) => {
+    let attempt = 0;
+    const step = () => {
+      enqueue(run, msg.op === 'readAsset', signal, priority, resolve, (e) => {
+        // busy 发生在宿主执行脚本之前。登录窗口和密码绝不重发；其余任务醒后
+        // 重新检查前台状态、最新优先级与剩余槽位，退避期间不占二进制读取通道。
+        if (['web_login', 'login'].includes(msg.op) || e.message !== 'busy' || attempt >= 4)
+          return reject(e);
+        ++attempt;
+        backoff(150 * attempt, signal).then(step, reject);
+      });
     };
-    job.drop = () => {
-      waiting.splice(waiting.indexOf(job), 1);
-      reject(signal.reason);
-    };
-    signal?.addEventListener('abort', job.drop, { once: true });
-    waiting.push(job);
-    drain();
+    step();
   });
 }
 
@@ -321,42 +355,59 @@ export function invalidateCatalog() {
   ++revision;
   catalog.clear();
 }
-async function catalogRead(key, signal, age, read) {
+async function catalogRead(key, signal, age, priority, read) {
   signal?.throwIfAborted();
   const row = catalog.get(key);
   if (row?.expires > Date.now()) return structuredClone(row.data);
   const version = revision;
-  const data = await share('catalog:' + version + ':' + key, signal, async (active) => {
-    const result = await read(active);
-    active.throwIfAborted();
-    if (version === revision) {
-      catalog.delete(key);
-      catalog.set(key, { expires: Date.now() + age, data: result });
-      if (catalog.size > 24) catalog.delete(catalog.keys().next().value);
-    }
-    return result;
-  });
+  const data = await share(
+    'catalog:' + version + ':' + key,
+    signal,
+    async (active, task) => {
+      const result = await read(active, task);
+      active.throwIfAborted();
+      if (version === revision) {
+        catalog.delete(key);
+        catalog.set(key, { expires: Date.now() + age, data: result });
+        if (catalog.size > 24) catalog.delete(catalog.keys().next().value);
+      }
+      return result;
+    },
+    priority
+  );
   return structuredClone(data);
 }
 
 class CatalogSite extends Site {
-  async list(options = {}, signal) {
-    const key = this.site + ':' + feedURL(this.site, options).href;
-    return catalogRead(key, signal, 30000, (s) => super.list(options, s));
+  // Site 的接口只有 (msg, signal)。每次读取独立绑定共享任务，不能把优先级写到
+  // this 上，否则同一服务并发读详情和列表时会互相串级。始终传活的 task 而非 rank 快照。
+  at(priority) {
+    return new Site(this.site, (msg, signal) => this.request(msg, signal, priority));
   }
-  async detail(item, p = 0, signal) {
+  async list(options = {}, signal, priority = this.priority) {
+    const key = this.site + ':' + feedURL(this.site, options).href;
+    return catalogRead(key, signal, 30000, priority, (s, task) => this.at(task).list(options, s));
+  }
+  async detail(item, p = 0, signal, priority = this.priority) {
     const key = JSON.stringify([this.site, item.gid, item.token, p]);
-    const data = await catalogRead(key, signal, 120000, (s) => super.detail(summary(item), p, s));
+    const data = await catalogRead(key, signal, 120000, priority, (s, task) =>
+      this.at(task).detail(summary(item), p, s)
+    );
     return { ...item, ...data };
   }
+  metadata(items, signal, priority = this.priority) {
+    return this.at(priority).metadata(items, signal);
+  }
 }
-export function api(site) {
+export function api(site, priority = 1) {
   const owner = session;
-  return new CatalogSite(site, (msg, signal) => {
+  const service = new CatalogSite(site, (msg, signal, rank = priority) => {
     // 即使旧窗口里的操作按钮仍持有服务对象，也不能再用新账号提交表单。
     if (owner !== session && mutation(msg)) throw Error('登录账号已改变，请重新打开页面。');
-    return invoke(msg, { signal });
+    return invoke(msg, { signal, priority: rank });
   });
+  service.priority = priority;
+  return service;
 }
 
 // 跨视图只暂留压缩数据，不持有 img、解码位图或 object URL。
@@ -488,10 +539,41 @@ export async function coverUsage() {
   const access = (await cacheDB()).transaction('access').objectStore('access');
   return (await value(access.get('total'))) ?? emptyUsage();
 }
-async function touchCover(url) {
-  const access = (await cacheDB()).transaction('access', 'readwrite').objectStore('access');
-  const row = await value(access.get(url));
-  if (row) access.put({ ...row, time: Date.now() }, url);
+// 滚动只记每张图最后一次命中的时间。窗口固定为 400ms，持续滚动也不会无限推迟写盘。
+const touches = new Map();
+let touchTimer;
+function cancelTouches() {
+  clearTimeout(touchTimer);
+  touchTimer = null;
+  touches.clear();
+}
+async function flushTouches(access) {
+  const batch = [...touches];
+  cancelTouches();
+  await Promise.all(
+    batch.map(async ([url, time]) => {
+      const row = await value(access.get(url));
+      // 另一窗口可能已经删掉或更新该封面，绝不凭访问记录复活条目或倒拨时间。
+      if (row && row.time < time) access.put({ ...row, time }, url);
+    })
+  );
+}
+function touchCover(url) {
+  touches.set(url, Date.now());
+  if (touchTimer) return;
+  const timer = (touchTimer = setTimeout(async () => {
+    try {
+      const database = await cacheDB();
+      if (timer !== touchTimer) return;
+      if (!touches.size) return cancelTouches();
+      const tx = database.transaction('access', 'readwrite');
+      await flushTouches(tx.objectStore('access'));
+      await committed(tx);
+    } catch {
+      // 私密浏览禁止 IDB 时仍可用内存缓存。
+      if (timer === touchTimer) cancelTouches();
+    }
+  }, 400));
 }
 async function storeCover(url, blob, signal) {
   const database = await cacheDB();
@@ -499,6 +581,8 @@ async function storeCover(url, blob, signal) {
   const tx = database.transaction(['cache', 'access'], 'readwrite');
   const store = tx.objectStore('cache'),
     access = tx.objectStore('access');
+  // 新写入和 trimCache 共用此事务；先刷新 LRU，不能把刚刚看过的图当作最旧项。
+  if (touches.size) await flushTouches(access);
   const total = (await value(access.get('total'))) ?? emptyUsage();
   if (blob) {
     const old = await value(access.get(url));
@@ -529,6 +613,7 @@ async function storeCover(url, blob, signal) {
   await committed(tx);
 }
 function forgetCovers() {
+  cancelTouches();
   for (const [key, task] of pending)
     if (key.startsWith('thumb:') || key.startsWith('tile:')) task.control.abort();
   hotCovers.clear();
@@ -542,7 +627,43 @@ export async function clearCovers() {
   await committed(tx);
 }
 
+// 一张封面也可能是多格拼图。按 JSON 键的第一个完整字段匹配，避免误删同前缀 URL；
+// 同时阻止尚在解码的旧格子写回。图片、索引、总量在同一事务增减，重复失效无副作用。
+export async function invalidateCover(url) {
+  const prefix = '[' + JSON.stringify(url) + ',';
+  hotCovers.delete(url);
+  touches.delete(url);
+  for (const key of hotTiles.items.keys()) if (key.startsWith(prefix)) hotTiles.delete(key);
+  for (const [key, task] of pending)
+    if (key === 'thumb:' + url || key.startsWith('tile:' + prefix)) task.control.abort();
+  if (!persistent(url)) return;
+  // 与 thumb 的仅内存模式对称：浏览器禁用 IDB 时，清完内存即可再次获取。
+  const database = await cacheDB().catch(() => null);
+  if (!database) return;
+  const tx = database.transaction(['cache', 'access'], 'readwrite');
+  const access = tx.objectStore('access');
+  const [row, total] = await Promise.all([value(access.get(url)), value(access.get('total'))]);
+  tx.objectStore('cache').delete(url);
+  if (row) {
+    access.delete(url);
+    if (total) access.put({ count: total.count - 1, bytes: total.bytes - row.size }, 'total');
+  }
+  await committed(tx);
+}
+
 const pageKey = ({ prefix, original }, page) => prefix + ':' + Number(original) + ':' + page;
+// 只有显式换线的页才需要额外代号。它跨 Book 实例、按画质隔离，不写入磁盘。
+// 换线瞬间切断旧读任务与新读任务的共享键；旧订阅仍可结束，但不能再发布缓存。
+const pageVersions = new Map();
+const versionOf = (key) => pageVersions.get(key) ?? 0;
+const inFlight = (key) => pending.get(key)?.control.signal.aborted === false;
+function revise(key) {
+  const version = versionOf(key) + 1;
+  pageVersions.set(key, version);
+  hotPages.delete(key);
+  hotTiles.delete(key);
+  return version;
+}
 function forgetPages(prefix) {
   for (const key of hotPages.items.keys()) {
     if (!prefix || key.startsWith(prefix + ':')) hotPages.delete(key);
@@ -552,7 +673,7 @@ function forgetPages(prefix) {
   }
   for (const [key, task] of pending) {
     const [op, book] = key.split(':', 2);
-    if (!['load', 'download', 'local', 'preview'].includes(op)) continue;
+    if (!['load', 'stage', 'scan', 'download', 'local', 'preview'].includes(op)) continue;
     if (prefix ? book === prefix : !get('b.' + book)?.job) task.control.abort();
   }
 }
@@ -708,7 +829,7 @@ export async function thumb(url, signal) {
     }
     active.throwIfAborted();
     if (blob) {
-      if (disk) touchCover(url).catch(() => {});
+      if (disk) touchCover(url);
     } else {
       const res = await invoke(
         { op: 'thumb', url, nonce: crypto.randomUUID().replaceAll('-', '') },
@@ -833,14 +954,14 @@ export class Book {
     if (detail.previews[0].page === 1) this.batch = detail.batchLength || detail.previews.length;
     for (const item of detail.previews) this.previews.set(item.page, item);
   }
-  async resolve(page, signal) {
+  async resolve(page, signal, priority = 1) {
     signal?.throwIfAborted();
     if (this.previews.has(page)) return this.previews.get(page).url;
     const p = this.batch ? Math.floor((page - 1) / this.batch) : 0;
     // 和详情预览、其他 Book 实例共用同一目录请求。
-    this.index(await this.service.detail(this.item, p, signal));
+    this.index(await this.service.detail(this.item, p, signal, priority));
     signal?.throwIfAborted();
-    if (!p && page > this.batch) return this.resolve(page, signal);
+    if (!p && page > this.batch) return this.resolve(page, signal, priority);
     if (!this.previews.has(page)) throw Error('第 ' + page + ' 页的地址找不到，请重新载入画廊。');
     return this.previews.get(page).url;
   }
@@ -887,8 +1008,9 @@ export class Book {
     const key = pageKey(this.id, page);
     const cached = hotTiles.get(key);
     if (cached) return cached;
+    const version = versionOf(key);
     return share(
-      'preview:' + key + ':' + offline,
+      'preview:' + key + ':' + offline + ':' + version,
       signal,
       async (active) => {
         // 即便只有书架摘要，离线也可以取图。若网络预览可用，只探测已记账的本地页。
@@ -902,42 +1024,88 @@ export class Book {
           const tile = await localThumbnail(() => hotPages.get(key) || this.local(page, active, 4), active);
           active.throwIfAborted();
           if (tile) {
-            hotTiles.set(key, tile);
+            if (version === versionOf(key)) hotTiles.set(key, tile);
             return tile;
           }
         }
         if (offline) return null;
-        await this.resolve(page, active);
+        await this.resolve(page, active, 4);
         return previewBlob(this.previews.get(page), active);
       },
       4
     );
   }
-  async scan(signal) {
+  async scan(signal, priority = 1) {
     if (record(this.item).job?.storage === 'new') await this.prepare(signal);
-    return invoke({ op: 'scan', ...this.id }, { signal });
+    return invoke({ op: 'scan', ...this.id }, { signal, priority });
   }
-  async download(page, signal, retry = false, priority = 2, onProgress) {
+  async download(page, signal, retry = false, priority = 2, onProgress, version) {
+    signal?.throwIfAborted();
     const key = pageKey(this.id, page);
+    // load 已经在入口切换代号；直接调用 download(..., true) 也遵守相同规则。
+    if (version == null) {
+      version = versionOf(key);
+      if (retry && !inFlight('download:' + key + ':true:' + version)) version = revise(key);
+    }
     return share(
-      'download:' + key + ':' + retry,
+      'download:' + key + ':' + retry + ':' + version,
       signal,
       async (active, task) => {
         // 下载队列前面可能还有其他书。若此时先点了阅读，和下载任务
         // 共用首次目录准备，绝不能抢先把本应直存的书页写进临时缓存。
         if (record(this.item).job?.storage === 'new') await this.prepare(active);
-        const url = await this.resolve(page, active);
+        const url = await this.resolve(page, active, task);
         const res = await invoke(
           { op: 'download', ...this.id, page, url, retry },
           { signal: active, priority: task, onProgress: task.progress }
         );
         active.throwIfAborted();
-        if (retry) {
-          hotPages.delete(key);
-          hotTiles.delete(key);
-        }
-        await track(this.item, this.id, page, res.size);
+        if (version === versionOf(key)) await track(this.item, this.id, page, res.size);
         return res;
+      },
+      priority,
+      onProgress
+    );
+  }
+  // 远页只预备文件。私有目录用 asset 的登记结果验证存在性并归还编号；外部
+  // 目录及旧宿主没有单页 stat，共享同批 scan，决不能为了探测而读第一块图片。
+  async onDisk(page, signal, priority) {
+    if (record(this.item).job?.storage === 'new') await this.prepare(signal);
+    if (!this.external && (await window.ready)?.capabilities?.read_asset === true) {
+      const file = await invoke({ op: 'asset', ...this.id, page }, { signal, priority });
+      if (!file) return false;
+      if (!file.external) {
+        invoke({ op: 'release', id: file.id }, { priority: 1 }).catch(() => {});
+        signal.throwIfAborted();
+        if (file.size) await track(this.item, this.id, page, file.size);
+        return true;
+      }
+    }
+    const have = await share(
+      'scan:' + this.id.prefix + ':' + Number(this.id.original),
+      signal,
+      (active, task) => this.scan(active, task),
+      priority
+    );
+    return have.includes(page);
+  }
+  async stage(page, { signal, priority = 3, onProgress } = {}) {
+    signal?.throwIfAborted();
+    const key = pageKey(this.id, page);
+    if (hotPages.get(key)) return true;
+    const version = versionOf(key);
+    return share(
+      'stage:' + key + ':' + version,
+      signal,
+      async (active, task) => {
+        const offline = this.offline;
+        const known = !!record(this.item).job || (await tracked(key));
+        if (known && (await this.onDisk(page, active, task))) return true;
+        active.throwIfAborted();
+        if (offline || this.offline) return false;
+        // download 内部再查一次真实文件并负责 track，不另建下载管线。
+        await this.download(page, active, false, task, task.progress, version);
+        return true;
       },
       priority,
       onProgress
@@ -949,13 +1117,21 @@ export class Book {
   ) {
     signal?.throwIfAborted();
     const key = pageKey(this.id, page);
+    let version = versionOf(key);
+    // 同时点重试的两个入口只发一份换线请求；稍后普通读取也应加入新版本。
+    if (inFlight('load:' + key + ':true:' + version)) retry = true;
+    else if (retry) version = revise(key);
     const cached = !retry && hotPages.get(key);
     if (cached && (await track(this.item, this.id, page, cached.size, true))) {
       signal?.throwIfAborted();
       return cached;
     }
+    // 在首个异步边界前加入预备任务：哪怕调用方在 load 返回的同一刻撤销
+    // stage 订阅，也已有新订阅接管查盘、目录或下载，不存在无人持有的空档。
+    const staging = !retry && inFlight('stage:' + key + ':' + version);
+    if (staging) await this.stage(page, { signal, priority, onProgress });
     return share(
-      'load:' + key + ':' + retry,
+      'load:' + key + ':' + retry + ':' + version,
       signal,
       async (active, task) => {
         // 下载脚本在请求 /s/ 之前也会查盘。已拿到目录、未登记的在线页不必先空读一次。
@@ -963,26 +1139,27 @@ export class Book {
         // 离线重试只重新读文件，允许用户接回移动硬盘后原地恢复。
         // 在线重试才跳过损坏的缓存，交给下载脚本换线。
         const known =
+          staging ||
           this.offline ||
           (!retry && (!this.previews.has(page) || !!record(this.item).job || (await tracked(key))));
-        let blob = known ? await this.local(page, active, task) : null;
+        let blob = known ? await this.local(page, active, task, version) : null;
         if (!blob) {
           if (this.offline) throw Error('离线文件缺失或损坏，请到下载管理补全。');
-          await this.download(page, active, retry, task, task.progress);
-          blob = await this.local(page, active, task);
-        } else await track(this.item, this.id, page, blob.size);
+          await this.download(page, active, retry, task, task.progress, version);
+          blob = await this.local(page, active, task, version);
+        } else if (!staging && version === versionOf(key)) await track(this.item, this.id, page, blob.size);
         if (!blob) throw Error('未读到图片，请重试。');
         active.throwIfAborted();
-        hotPages.set(key, blob);
+        if (version === versionOf(key)) hotPages.set(key, blob);
         return blob;
       },
       priority,
       onProgress
     );
   }
-  local(page, signal, priority) {
+  local(page, signal, priority, version = versionOf(pageKey(this.id, page))) {
     return share(
-      'local:' + pageKey(this.id, page),
+      'local:' + pageKey(this.id, page) + ':' + version,
       signal,
       (active, task) => this.read(page, active, task),
       priority

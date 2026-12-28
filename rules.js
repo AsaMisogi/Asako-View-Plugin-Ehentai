@@ -117,7 +117,13 @@ export function compileRules(prefs) {
 // 列表的一部分布局不提供页数或完整标签。以站点和画廊键隔离短期元数据，
 // 保留标签名及显示字段，不保存 HTML、凭据、用户备注或收藏状态。
 const metadata = new Map();
-export const resetMetadata = () => metadata.clear();
+const querying = new Map();
+export function resetMetadata() {
+  metadata.clear();
+  // 刷新/切号还必须隔离尚未返回的同键请求；全局 API 限流窗口仍要保留。
+  for (const task of new Set(querying.values())) task.controller.abort();
+  querying.clear();
+}
 const id = (b) => [b.site, b.gid, b.token].join('/');
 function apply(b, supplement) {
   if (!supplement) return;
@@ -163,16 +169,97 @@ async function pace(signal) {
   }
   batchTimes.push(now);
 }
-export async function hydrate(items, service, signal, update) {
-  for (let i = 0; i < items.length; i += 25) {
-    await pace(signal);
-    const batch = items.slice(i, i + 25);
-    const found = await service.metadata(batch, signal);
+// 请求按批发送，按书共享。只把新键计入限流，同一批可以被多个列表订阅。
+// 返回值以稳定键关联，不能把首个列表里的对象引用交给另一个列表的 rows.get()。
+function query(batch, service) {
+  const controller = new AbortController();
+  const task = { controller, clients: new Set() };
+  for (const b of batch) querying.set(id(b), task);
+  task.result = (async () => {
+    const { signal } = controller;
+    try {
+      await pace(signal);
+      signal.throwIfAborted();
+      const rank = () => {
+        let best = 5;
+        for (const { priority } of task.clients) {
+          best = Math.min(best, typeof priority === 'function' ? priority() : priority);
+        }
+        return best;
+      };
+      const rows = await service.metadata(batch, signal, rank);
+      signal.throwIfAborted();
+      const result = new Map();
+      for (const [b, data] of rows) {
+        const key = id(b);
+        result.set(key, data);
+        metadata.set(key, { data, expires: Date.now() + 300000 });
+        if (metadata.size > 750) metadata.delete(metadata.keys().next().value);
+      }
+      return result;
+    } catch {
+      // 仅当前请求缺失，已完成的批次照常展示；取消则由订阅方退出，不显示为失败。
+      if (signal.aborted) throw signal.reason;
+      return new Map();
+    } finally {
+      for (const b of batch) if (querying.get(id(b)) === task) querying.delete(id(b));
+    }
+  })();
+  return task;
+}
+function subscribe(task, signal, priority) {
+  return new Promise((resolve, reject) => {
+    const client = { priority };
+    task.clients.add(client);
+    const leave = () => {
+      task.clients.delete(client);
+      if (!task.clients.size) task.controller.abort();
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', leave, { once: true });
+    task.result.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+    if (task.clients.size > 1) globalThis.window?.dispatchEvent(new Event('shiori:priority'));
+  });
+}
+
+// 默认按列表顺序（即首屏优先）。调用方可提供实时可见性判断，滚动后下批优先
+// 补齐眼前的条目；不改变原数组，也不让排序引入重复请求。
+export async function hydrate(
+  items,
+  service,
+  signal,
+  update,
+  { visible, priority = service.priority ?? 1 } = {},
+) {
+  const rest = [...items];
+  while (rest.length) {
     signal.throwIfAborted();
-    for (const [b, data] of found) {
-      apply(b, data);
-      metadata.set(id(b), { data, expires: Date.now() + 300000 });
-      if (metadata.size > 750) metadata.delete(metadata.keys().next().value);
+    if (visible) {
+      const front = new Set(rest.filter(visible));
+      rest.sort((a, b) => Number(front.has(b)) - Number(front.has(a)));
+    }
+    const batch = rest.splice(0, 25);
+    const jobs = new Set(),
+      missing = new Map(),
+      data = new Map();
+    for (const b of batch) {
+      const key = id(b),
+        cached = metadata.get(key),
+        task = querying.get(key);
+      if (cached?.expires > Date.now()) data.set(key, cached.data);
+      else if (task && !task.controller.signal.aborted) jobs.add(task);
+      else missing.set(key, b);
+    }
+    if (missing.size) jobs.add(query([...missing.values()], service));
+    const results = await Promise.all([...jobs].map((job) => subscribe(job, signal, priority)));
+    signal.throwIfAborted();
+    for (const rows of results) for (const [key, value] of rows) data.set(key, value);
+    const found = new Map();
+    for (const b of batch) {
+      const row = data.get(id(b));
+      if (!row) continue;
+      apply(b, row);
+      found.set(b, row);
     }
     update(batch, found);
   }

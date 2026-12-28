@@ -13,12 +13,20 @@
 .favorite-sort {
   padding: 3px;
   background: var(--panel);
-  border-radius: 10px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-lg);
+  max-width: 100%;
 }
 .favorite-sort .btn {
   min-height: 32px;
   padding: 6px 10px;
   white-space: nowrap;
+}
+/* 当前排序像原生分段控件一样凸出；日期列对齐，不改封面几何。 */
+.favorite-sort .btn.active {
+  background: var(--elevated);
+  box-shadow: var(--shadow-1);
+  color: var(--accent-ink);
 }
 .favorite-tools .asc svg, .heading .asc svg {
   transform: rotate(-90deg);
@@ -35,7 +43,7 @@
   display: none;
 }
 .favorite-sort [aria-busy="true"] {
-  color: var(--accent);
+  color: var(--accent-ink);
   cursor: progress;
 }
 .favorite-tools.show-dates + .body .grid .by:not(.ellipsis) {
@@ -64,4 +72,10 @@
   .favorite-scope {
     order: 2;
   }
+}
+
+@media (max-width: 430px) {
+  .favorite-sort .btn { min-width: min-content; padding-inline: 6px; }
+  .favorite-scope .btn { white-space: normal; overflow-wrap: anywhere; }
+  .favorite-tools .input { min-width: 0; }
 }

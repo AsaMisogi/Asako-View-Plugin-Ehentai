@@ -9,7 +9,7 @@ const { window } = new JSDOM('<dialog id="dialog"></dialog>', { url: 'https://te
 const { document, localStorage, Option, DOMParser } = window;
 Object.assign(globalThis, { window, document, localStorage, Option, DOMParser });
 const { put, patchBook, record } = await import('../library.js');
-const { favoriteItems, favoriteDate, favoriteTools, mergeFavorites, applyFavoriteOrder } =
+const { favoriteItems, favoriteDate, favoriteFolder, favoriteTools, mergeFavorites, applyFavoriteOrder } =
   await import('../favorites.js');
 test.beforeEach(() => localStorage.clear());
 
@@ -123,7 +123,7 @@ test('使用跳转落地页，不再二次查询；保留搜索、清掉本站�
   ]);
   assert.deepEqual(
     requests.map((url) => Object.fromEntries(url.searchParams)),
-    [{ inline_set: 'fs_f', f_search: first.query, favcat: '0' }],
+    [{ inline_set: 'fs_f', f_search: first.query, favcat: '0' }]
   );
   response = 'Published Time';
   sort('seen', true);
@@ -140,17 +140,17 @@ test('排序下拉框使用默认首项或缩写；不把版式选择器的 p �
         async () =>
           '<div class="searchnav"><select><option value="p" selected>Minimal+</option></select>' +
           markup +
-          '</div><table class="itg"></table>',
+          '</div><table class="itg"></table>'
       ).list({ feed })
     ).favoriteOrder;
   assert.equal(await parse(''), null);
   assert.equal(
     await parse('<select><option>Favorited Time</option><option>Published Time</option></select>'),
-    'favorited',
+    'favorited'
   );
   assert.equal(
     await parse('<select onchange="inline_set=fs_"><option selected value="f">收藏时间</option></select>'),
-    'favorited',
+    'favorited'
   );
 });
 
@@ -223,7 +223,7 @@ test('从中间向后再向前合并，交界重复项只留一份，再跨页�
   };
   const pages = [];
   const merged = await mergeFavorites(r, service, new AbortController().signal, (m) =>
-    pages.push(m.pagesLoaded),
+    pages.push(m.pagesLoaded)
   );
   assert.deepEqual(pages, [2, 3]);
   assert.deepEqual(ids(r.data.items), [3, 4]);
@@ -256,16 +256,46 @@ test('单批至多五页、列表至多二十页；取消、重复游标和站�
   assert.equal(last.next, '8');
   await assert.rejects(
     merge(r, { list: async () => ({ items: [book(2)], next: '2', favoriteOrder: 'favorited' }) }),
-    /重复/,
+    /重复/
   );
   await assert.rejects(
     merge(r, { list: async () => ({ items: [book(2)], favoriteOrder: 'posted' }) }),
-    /排序已变化/,
+    /排序已变化/
   );
   await assert.rejects(
     merge(r, service, () => controller.abort()),
-    { name: 'AbortError' },
+    { name: 'AbortError' }
   );
   assert.deepEqual(ids(r.data.items), [1]);
   assert.equal(r.data.next, '2');
+});
+
+test('冷收藏工具可立即切夹，回包后复用选择器及排序方向按钮，补日期保留书目身份', () => {
+  const r = route({ items: [book(1, '2025-01-01'), book(2), book(3)], favoriteOrder: 'favorited' });
+  const tools = document.createElement('div');
+  const cold = { feed, site: r.site, query: r.query, favcat: '0' };
+  let next;
+  const folder = favoriteFolder(cold, (route) => {
+    next = route;
+  });
+  tools.append(folder);
+  folder.dispatchEvent(new window.Event('change'));
+  assert.deepEqual(next, cold);
+  r.data.favNames[0] = '山间小路';
+  sort('posted', false);
+  const reflect = favoriteTools(r, tools, { reorder() {} });
+  const direction = tools.querySelector('.desc');
+  const before = favoriteItems(r);
+  const loaded = new Map(before.map((b) => [b.gid, b]));
+  loaded.get(3).posted = '2025-06-01';
+  const after = favoriteItems(r, loaded);
+  reflect();
+  assert.equal(tools.querySelector('select'), folder);
+  assert.equal(folder.selectedOptions[0].textContent, '山间小路');
+  assert.equal(tools.querySelector('.desc'), direction);
+  assert.deepEqual(ids(after), [3, 1, 2]);
+  assert.equal(after[0], before[2]);
+  direction.click();
+  assert.equal(tools.querySelector('.asc'), direction);
+  assert.deepEqual(ids(favoriteItems(r, loaded)), [1, 3, 2]);
 });

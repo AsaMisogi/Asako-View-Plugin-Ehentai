@@ -79,3 +79,81 @@ test('云端 50 条分两批；按站点区分缓存，取消后不显示迟到�
   resetMetadata();
   assert.equal(missingMetadata(make('eh'), true, true).length, 50);
 });
+
+test('元数据：相交批次按站点、编号和 token 合并；取消一个列表不影响另一列表的对象', async () => {
+  const { hydrate, missingMetadata } = await import('../rules.js?shared');
+  const a = { site: 'eh', gid: 1, token: 'a' },
+    copy = { ...a };
+  const hold = Promise.withResolvers(),
+    started = Promise.withResolvers();
+  const calls = [];
+  const service = {
+    async metadata(batch, signal, rank) {
+      calls.push(batch.map((b) => [b.site, b.gid, b.token]));
+      if (batch.includes(a)) {
+        started.resolve({ signal, rank });
+        await hold.promise;
+      }
+      return new Map(batch.map((b) => [b, { pages: 12, tags: ['language:japanese'] }]));
+    },
+  };
+  const cancel = new AbortController();
+  const old = hydrate([a], service, cancel.signal, () => assert.fail('取消后不能写旧列表'), { priority: 4 });
+  const shared = await started.promise;
+  assert.equal(shared.rank(), 4);
+  const batch = [copy, { ...copy }, { ...copy, token: 'b' }];
+  const current = hydrate(batch, service, new AbortController().signal, (rows, found) => {
+    assert.deepEqual(rows, batch);
+    assert.ok(batch.every((b) => found.get(b)?.pages === 12 && b.language === 'japanese'));
+  });
+  assert.equal(shared.rank(), 1);
+  cancel.abort();
+  await assert.rejects(old, { name: 'AbortError' });
+  assert.equal(shared.signal.aborted, false);
+  hold.resolve();
+  await current;
+  assert.equal(a.pages, undefined);
+  assert.equal(missingMetadata([{ ...a, site: 'ex' }], true, true).length, 1);
+  assert.deepEqual(calls, [[['eh', 1, 'a']], [['eh', 1, 'b']]]);
+});
+
+test('元数据：眼前项先查，第二批错误只返回本批空映射；第四批后等满 5100ms', async (t) => {
+  const { hydrate, missingMetadata } = await import('../rules.js?pace');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  const books = Array.from({ length: 101 }, (_, i) => ({ site: 'eh', gid: i + 1, token: 'a' }));
+  const results = [],
+    fourth = Promise.withResolvers();
+  const work = hydrate(
+    books,
+    {
+      async metadata(batch) {
+        if (results.length === 1) throw Error('断线');
+        return new Map(batch.map((b) => [b, { pages: b.gid, tags: [] }]));
+      },
+    },
+    new AbortController().signal,
+    (batch, found) => {
+      results.push([batch[0].gid, batch.length, found.size]);
+      if (results.length === 4) fourth.resolve();
+    },
+    { visible: (b) => b.gid === 101 },
+  );
+  await fourth.promise;
+  t.mock.timers.tick(5099);
+  await Promise.resolve();
+  assert.equal(results.length, 4);
+  t.mock.timers.tick(1);
+  await work;
+  assert.deepEqual(results, [
+    [101, 25, 25],
+    [25, 25, 0],
+    [50, 25, 25],
+    [75, 25, 25],
+    [100, 1, 1],
+  ]);
+  assert.deepEqual(
+    missingMetadata(books, true, true).map((b) => b.gid),
+    books.slice(24, 49).map((b) => b.gid),
+  );
+  assert.deepEqual([books[0].pages, books[24].pages, books[100].pages], [1, undefined, 101]);
+});

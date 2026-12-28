@@ -3,7 +3,7 @@ import { tr } from './messages.js';
 import { parseGalleryURL, galleryURL } from './site.js';
 import { filters, filterSummary, snapshot, sameSearch, editGalleryFilters } from './search.js';
 import { openReader } from './reader.js';
-import { favoriteTools, favoriteItems, favoriteDate } from './favorites.js';
+import { favoriteFolder, favoriteTools, usesPostedOrder, favoriteItems, favoriteDate } from './favorites.js';
 import { compileRules, ruleFields, rulesOf, missingMetadata, hydrate, resetMetadata } from './rules.js';
 import {
   get,
@@ -28,6 +28,7 @@ import {
   clearCache,
   coverUsage,
   invalidateCatalog,
+  invalidateCover,
   Book,
   Downloads,
   trimCache,
@@ -152,7 +153,7 @@ function siteButtons() {
       label,
       null,
       () => {
-        if (active) return;
+        if (code === current()) return;
         dismiss();
         changeSite(code);
       },
@@ -160,6 +161,7 @@ function siteButtons() {
       tr('切换到 {0}', label),
     );
     button.setAttribute('aria-pressed', String(active));
+    button.dataset.site = code;
     picker.append(button);
   }
   return picker;
@@ -172,8 +174,33 @@ function brand() {
     h('div', 'identity', h('strong', '', 'ASV-Hentai'), h('small', 'muted', names[current()])),
   );
 }
-function navigation() {
-  rail.replaceChildren();
+// 控件只有一份。切路由时只比对状态；语言切换也不拆掉正在输入的顶栏和滚动区。
+const feedButtons = new Map();
+const compact = matchMedia('(max-width: 810px)');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+function labelButton(b, label, hint = label) {
+  if (label && b.lastChild?.nodeType === Node.TEXT_NODE && b.lastChild.data !== label)
+    b.lastChild.data = label;
+  if (b.title !== hint) {
+    b.title = hint;
+    b.setAttribute('aria-label', hint);
+  }
+}
+function drawer(open, animate = true) {
+  const toggle = bar.querySelector('.hamburger');
+  if (!toggle) return;
+  const wasOpen = shell.classList.contains('expanded');
+  if (animate && open === wasOpen) return;
+  // 只有用户主动开关才允许位移动画；首次跨断点时先撤掉过渡。
+  shell.classList.toggle('drawer-motion', animate);
+  shell.classList.toggle('expanded', open);
+  toggle.setAttribute('aria-expanded', String(open));
+  rail.inert = compact.matches && !open;
+  if (open) rail.querySelector('.switch').focus({ preventScroll: true });
+  else if (wasOpen && compact.matches) toggle.focus({ preventScroll: true });
+}
+compact.addEventListener('change', () => drawer(false, false));
+function buildRail() {
   const site = btn(
     '',
     null,
@@ -207,8 +234,8 @@ function navigation() {
   const add = (ids) =>
     ids.forEach((id) => {
       const [name, symbol] = feeds[id];
-      const active = here.feed === id && (!here.query || id === 'favorites');
-      const b = btn(name, symbol, () => go(path(id)), active ? 'active' : '');
+      const b = btn(name, symbol, () => go(path(id)));
+      feedButtons.set(id, b);
       if (id === 'downloads') {
         const total = tasks.queue.length + Number(!!tasks.active);
         b.append(h('span', 'badge', total || ''));
@@ -223,7 +250,7 @@ function navigation() {
     btn(tr('标签收藏'), 'pin', () => searchHub('tags')),
     btn(tr('全局屏蔽'), 'blind', blockPanel),
   );
-  const shortcuts = stored();
+
   list.append(
     h(
       'div',
@@ -231,12 +258,16 @@ function navigation() {
       tr('快捷搜索'),
       btn(tr('管理'), null, () => searchHub('quick'), 'link', tr('管理快捷搜索')),
     ),
-    ...shortcuts.map((s) => {
-      const b = btn('', s.tag ? 'tag' : 'pin', () => runShortcut(s), 'shortcut', shortcutTitle(s));
-      b.append(h('span', 'ellipsis', shortcutTitle(s)));
-      b.title = shortcutDetail(s) || shortcutTitle(s);
-      return b;
-    }),
+  );
+  let quiet;
+  list.addEventListener(
+    'scroll',
+    () => {
+      list.classList.add('scrolling');
+      clearTimeout(quiet);
+      quiet = setTimeout(() => list.classList.remove('scrolling'), 700);
+    },
+    { passive: true },
   );
   rail.append(
     site,
@@ -256,6 +287,97 @@ function navigation() {
     ),
   );
 }
+// 快捷项身份由检索条件而非名称决定。按目标顺序插入/移动，未变化的按钮保留焦点。
+const shortcutNodes = new Map();
+function patchShortcuts() {
+  const list = rail.querySelector('.rail-items');
+  const top = list.scrollTop;
+  let cursor = list.querySelector('.quick-header').nextElementSibling;
+  const keep = new Set();
+  for (const s of stored()) {
+    const key = s.tag ? 'tag:' + s.tag.toLowerCase() : JSON.stringify(snapshot(s));
+    if (keep.has(key)) continue;
+    keep.add(key);
+    let b = shortcutNodes.get(key);
+    if (!b) {
+      b = btn('', s.tag ? 'tag' : 'pin', null, 'shortcut');
+      b.append(h('span', 'ellipsis'));
+      shortcutNodes.set(key, b);
+    }
+    b.onclick = () => runShortcut(s);
+    const label = shortcutTitle(s);
+    if (b.lastChild.textContent !== label) b.lastChild.textContent = label;
+    b.setAttribute('aria-label', label);
+    b.title = shortcutDetail(s) || label;
+    if (cursor !== b) list.insertBefore(b, cursor);
+    else cursor = cursor.nextElementSibling;
+  }
+  for (const [key, b] of shortcutNodes) {
+    if (keep.has(key)) continue;
+    b.remove();
+    shortcutNodes.delete(key);
+  }
+  list.scrollTop = top;
+  const pin = $('.pin-search');
+  if (pin) syncPin(pin, here);
+}
+function navigation(relabel = false) {
+  const first = !rail.firstChild;
+  if (first) buildRail();
+  const list = rail.querySelector('.rail-items');
+  const accountButton = rail.querySelector('.rail-footer button');
+  const picker = rail.querySelector('.site-selector');
+  const brandSite = rail.querySelector('.identity small');
+  if (brandSite.textContent !== names[current()]) brandSite.textContent = names[current()];
+  for (const b of picker.children) {
+    const code = b.dataset.site,
+      active = code === current();
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+    if (relabel) labelButton(b, names[code], tr('切换到 {0}', names[code]));
+  }
+  labelButton(
+    accountButton,
+    me.loggedIn ? tr('已登录') : tr('登录'),
+    me.loggedIn ? tr('管理账号') : tr('登录'),
+  );
+  if (relabel) {
+    labelButton(rail.querySelector('.switch'), '', tr('切换 E / Ex 站点'));
+    labelButton(rail.querySelector('.rail-footer .square'), '', tr('设置'));
+    picker.setAttribute('aria-label', tr('画廊站点'));
+    list.querySelector('p').textContent = tr('我的书架');
+    const quick = list.querySelector('.quick-header');
+    quick.firstChild.data = tr('快捷搜索');
+    labelButton(quick.lastChild, tr('管理'), tr('管理快捷搜索'));
+    let prev = quick;
+    for (const name of ['全局屏蔽', '标签收藏', '搜索历史']) {
+      prev = prev.previousElementSibling;
+      labelButton(prev, tr(name));
+    }
+  }
+  if (first || relabel) patchShortcuts();
+  for (const [id, b] of feedButtons) {
+    if (relabel) {
+      b.childNodes[1].data = feeds[id][0];
+      labelButton(b, '', feeds[id][0]);
+    }
+    const active = here.feed === id && (!here.query || id === 'favorites');
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }
+  const position = () => {
+    const active = list.querySelector('[aria-current]');
+    if (active && list.clientWidth)
+      list.style.setProperty('--nav-y', active.offsetTop + (active.offsetHeight - 18) / 2 + 'px');
+    list.classList.toggle('has-current', !!active);
+  };
+  position();
+  if (first) {
+    new ResizeObserver(position).observe(list);
+    requestAnimationFrame(() => list.classList.add('tracked'));
+  }
+}
 function closeSuggestions() {
   clearTimeout(tipTimer);
   searchTip?.abort();
@@ -273,8 +395,10 @@ const forget = (q) =>
 const shortcutTitle = (s) => s.name || s.tag || s.query || filterSummary(s, categories) || tr('全部画廊');
 const shortcutDetail = (s) =>
   text(s.name && (s.tag || s.query), s.feed === 'watched' && tr('关注更新'), filterSummary(s, categories));
-function submitSearch(r) {
+function submitSearch(r, preserveDraft = false) {
   closeSuggestions();
+  // 分类与重置只改变已提交的检索，不是提交搜索框里尚未完成的草稿。
+  if (!preserveDraft) draft = false;
   const item = parseGalleryURL(r.query);
   if (item) return details(item);
   if (r.query && prefs.history)
@@ -287,9 +411,9 @@ const savedFilters = (feed) => filters(get('filters.' + feed, { exclude: prefs.e
 function searchFilters(feed) {
   return !here.book && here.feed === feed && here.searchRoute ? filters(here) : savedFilters(feed);
 }
-function applyFilters(route) {
+function applyFilters(route, preserveDraft = false) {
   put('filters.' + route.feed, filters(route));
-  submitSearch({ ...path(route.feed), ...route });
+  submitSearch({ ...path(route.feed), ...route }, preserveDraft);
 }
 function search(q, global = false) {
   const feed = !global && ['favorites', 'watched'].includes(here.feed) && !here.book ? here.feed : 'home';
@@ -302,15 +426,19 @@ function runShortcut(s) {
 }
 function updateShortcuts(items) {
   put('quick', items);
-  navigation();
-  $('.pin-search')?.replaceWith(pinButton(here));
+  patchShortcuts();
+}
+function syncPin(button, route) {
+  const fixed = pinned(route);
+  labelButton(button, fixed ? tr('取消固定') : tr('固定搜索'));
+  button.setAttribute('aria-pressed', String(fixed));
 }
 function pinButton(r) {
-  const fixed = pinned(r);
-  return btn(
-    fixed ? tr('取消固定') : tr('固定搜索'),
+  const b = btn(
+    tr('固定搜索'),
     'pin',
     () => {
+      const fixed = pinned(r);
       const list = stored().filter((s) => !sameSearch(s, r));
       if (!fixed) list.unshift(snapshot(r));
       updateShortcuts(list);
@@ -318,6 +446,8 @@ function pinButton(r) {
     },
     'outline pin-search',
   );
+  syncPin(b, r);
+  return b;
 }
 const isSavedTag = (tag) => pinned({ tag });
 function toggleSavedTag(tag) {
@@ -329,7 +459,7 @@ function toggleSavedTag(tag) {
 }
 function searchHub(tab = 'history') {
   closeSuggestions();
-  shell.classList.remove('expanded');
+  drawer(false);
   const labels = { history: tr('搜索历史'), quick: tr('快捷搜索'), tags: tr('标签收藏') };
   const tabs = h(
     'div',
@@ -393,6 +523,7 @@ function searchHub(tab = 'history') {
     dismiss();
     const field = $('#query');
     field.value = tags ? [field.value.trim(), s.query].filter(Boolean).join(' ') : s.query;
+    draft = true;
     field.focus();
     closeSuggestions();
   };
@@ -477,13 +608,16 @@ function searchHub(tab = 'history') {
         'outline',
       ),
     );
-  modal(tr('搜索管理'), h('div', 'stack search-hub', tabs, list), footer, true);
+  const signal = modal(tr('搜索管理'), h('div', 'stack search-hub', tabs, list), footer, true);
+  trackStrip(tabs, signal)((i) => Object.keys(labels)[i] === tab);
 }
 function suggestions(field, remote = false) {
-  closeSuggestions();
+  // 连续输入时沿用同一浮层，只换内容，避免每击键都重新触发入场动画。
+  clearTimeout(tipTimer);
+  searchTip?.abort();
   const q = field.value.trim();
   const match = (s) => s.toLowerCase().includes(q.toLowerCase());
-  const tip = (pop = h('div', 'suggestions'));
+  const tip = (pop ??= h('div', 'suggestions'));
   const entries = h('div', 'suggestion-list');
   const add = (title, kind, action, detail) => {
     const b = btn('', kind, action, 'suggestion', title);
@@ -499,7 +633,7 @@ function suggestions(field, remote = false) {
     .filter((s) => s !== q && match(s))
     .slice(0, 5))
     add(s, 'history', () => search(s));
-  tip.append(
+  tip.replaceChildren(
     entries,
     h(
       'div',
@@ -509,7 +643,7 @@ function suggestions(field, remote = false) {
       btn(tr('标签收藏'), 'tag', () => searchHub('tags')),
     ),
   );
-  field.parentElement.append(tip);
+  if (!tip.isConnected) field.parentElement.append(tip);
   const part = q.split(/\s+/).at(-1);
   if (
     !remote ||
@@ -524,7 +658,7 @@ function suggestions(field, remote = false) {
   tipTimer = setTimeout(async () => {
     try {
       const tags = await api(current()).suggest(part, control.signal);
-      if (tip.isConnected)
+      if (!control.signal.aborted && tip.isConnected)
         for (const tag of tags.slice(0, 7))
           add(tag, 'tag', () => search(q.slice(0, -part.length) + toTag(tag)));
     } catch {
@@ -532,41 +666,44 @@ function suggestions(field, remote = false) {
     }
   }, 400);
 }
+// 只在明确提交或没有草稿的路由同步时写 value。即使写回相同值也可能移动 IME 选区。
+let composing = false,
+  draft = false;
 function hideCovers() {
   configure({ hidden: !prefs.hidden });
+  images.syncPrivacy();
   toolbar();
-  draw();
 }
-function toolbar() {
-  closeSuggestions();
-  const back = btn('', 'back', previous, '', tr('返回'));
-  back.disabled = !stack.length;
-  const hint =
-    here.feed === 'favorites' && !here.book
-      ? tr('在当前云端收藏夹中搜索')
-      : tr('搜索标题、标签或粘贴画廊链接');
-  const field = input(hint, here.book ? '' : here.query || '', 'search');
+function buildToolbar() {
+  const field = input('', '', 'search');
   field.id = 'query';
   field.maxLength = 512;
   field.onfocus = () => suggestions(field);
-  field.oninput = (e) => suggestions(field, !e.isComposing);
-  const filtering =
-    !here.book && here.feed === 'favorites'
-      ? here.favcat != null
-      : !!filterSummary(
-          searchFilters(here.feed === 'watched' && !here.book ? 'watched' : 'home'),
-          categories,
-        );
+  // WebView2 没有可靠的 oncompositionstart 属性，必须注册组合事件本身；
+  // 开始组词就撤销上个词的远端防抖，即便暂时还没收到下一次 input。
+  field.addEventListener('compositionstart', () => {
+    composing = draft = true;
+    clearTimeout(tipTimer);
+    searchTip?.abort();
+  });
+  field.addEventListener('compositionend', () => {
+    composing = false;
+    if (document.activeElement === field) suggestions(field, true);
+  });
+  field.oninput = (e) => {
+    draft = field.value !== (here.book ? '' : here.query || '');
+    suggestions(field, !composing && !e.isComposing);
+  };
   const holder = h(
     'div',
     'search',
     field,
     btn('', 'history', () => searchHub(), 'search-log', tr('历史与快捷搜索')),
-    btn('', 'filter', () => filterPanel(field.value), filtering ? 'chosen' : '', tr('筛选与分区')),
+    btn('', 'filter', () => filterPanel(field.value), 'filters', tr('筛选与分区')),
     btn('', 'search', () => search(field.value), 'run-search', tr('搜索')),
   );
   holder.onkeydown = (e) => {
-    if (e.isComposing) return;
+    if (e.isComposing || composing) return;
     if (e.key === 'Escape') {
       // 关闭建议时不能再触发全局的“返回上一页”。
       e.stopPropagation();
@@ -588,31 +725,90 @@ function toolbar() {
   holder.addEventListener('focusout', (e) => {
     if (!holder.contains(e.relatedTarget)) closeSuggestions();
   });
-  bar.replaceChildren(
-    btn('', 'menu', () => shell.classList.toggle('expanded'), 'hamburger', tr('导航菜单')),
-    back,
-    btn('', 'refresh', refresh, '', tr('重新载入')),
-    holder,
-    h('div', 'spacer'),
-    btn(
-      '',
-      prefs.hidden ? 'blind' : 'eye',
-      hideCovers,
-      '',
-      prefs.hidden ? tr('显示封面与预览') : tr('隐藏封面与预览'),
-    ),
-    btn(
-      '',
-      prefs.view === 'grid' ? 'list' : 'grid',
-      () => {
-        configure({ view: prefs.view === 'grid' ? 'list' : 'grid' });
-        toolbar();
-        draw();
-      },
-      'display',
-      prefs.view === 'grid' ? tr('切换到列表') : tr('切换到网格'),
-    ),
+  const menu = btn('', 'menu', () => drawer(!shell.classList.contains('expanded')), 'hamburger');
+  menu.setAttribute('aria-controls', 'rail');
+  const reload = btn(
+    '',
+    'refresh',
+    () => {
+      const svg = reload.firstChild;
+      if (!reduced.matches) {
+        svg.getAnimations().forEach((a) => a.cancel());
+        svg.animate([{ transform: 'rotate(-180deg)' }, { transform: 'rotate(0)' }], {
+          duration: 330,
+          easing: 'cubic-bezier(.16,.8,.28,1)',
+        });
+      }
+      refresh();
+    },
+    'reload',
   );
+  const display = btn(
+    '',
+    null,
+    () => {
+      configure({ view: prefs.view === 'grid' ? 'list' : 'grid' });
+      const cards = page.querySelector('.cards');
+      if (cards) cards.classList.replace(prefs.view === 'grid' ? 'list' : 'grid', prefs.view);
+      toolbar();
+    },
+    'display',
+  );
+  const privacy = btn('', null, hideCovers, 'privacy');
+  for (const control of [display, privacy]) {
+    control.onmousedown = (e) => {
+      if (document.activeElement === field) e.preventDefault();
+    };
+  }
+  bar.append(menu, btn('', 'back', previous, 'back'), reload, holder, h('div', 'spacer'), privacy, display);
+  drawer(false, false);
+  page.addEventListener('scroll', syncScroll, { passive: true });
+}
+function syncScroll() {
+  bar.classList.toggle('scrolled', page.scrollTop > 4);
+}
+function toolbar(route = false) {
+  if (!bar.firstChild) buildToolbar();
+  const field = $('#query');
+  if (route) {
+    closeSuggestions();
+    const value = here.book ? '' : here.query || '';
+    if (!draft && !composing && document.activeElement !== field && field.value !== value)
+      field.value = value;
+  }
+  const favorite = here.feed === 'favorites' && !here.book;
+  field.placeholder = favorite ? tr('在当前云端收藏夹中搜索') : tr('搜索标题、标签或粘贴画廊链接');
+  field.setAttribute('aria-label', field.placeholder);
+  const filtering = favorite
+    ? here.favcat != null
+    : !!filterSummary(searchFilters(here.feed === 'watched' && !here.book ? 'watched' : 'home'), categories);
+  bar.querySelector('.filters').classList.toggle('chosen', filtering);
+  bar.querySelector('.back').disabled = !stack.length;
+  for (const [selector, label] of [
+    ['.hamburger', tr('导航菜单')],
+    ['.back', tr('返回')],
+    ['.reload', tr('重新载入')],
+    ['.search-log', tr('历史与快捷搜索')],
+    ['.filters', tr('筛选与分区')],
+    ['.run-search', tr('搜索')],
+  ])
+    labelButton(bar.querySelector(selector), '', label);
+  const toggle = (selector, pressed, symbol, hint) => {
+    const b = bar.querySelector(selector);
+    if (b.getAttribute('aria-pressed') !== String(pressed)) {
+      b.setAttribute('aria-pressed', String(pressed));
+      b.replaceChildren(icon(symbol));
+    }
+    labelButton(b, '', hint);
+  };
+  toggle(
+    '.privacy',
+    prefs.hidden,
+    prefs.hidden ? 'blind' : 'eye',
+    prefs.hidden ? tr('显示封面与预览') : tr('隐藏封面与预览'),
+  );
+  const grid = prefs.view === 'grid';
+  toggle('.display', !grid, grid ? 'list' : 'grid', grid ? tr('切换到列表') : tr('切换到网格'));
 }
 function filterPanel(q) {
   closeSuggestions();
@@ -665,9 +861,9 @@ function go(next, replace = false) {
     if (stack.length > 20) stack.shift();
   }
   here = next;
-  shell.classList.remove('expanded');
+  drawer(false);
   navigation();
-  toolbar();
+  toolbar(true);
   draw();
 }
 function previous() {
@@ -680,106 +876,204 @@ function refresh() {
   here.scroll = 0;
   draw();
 }
-// 长列表只保留视口附近的已解码封面。短距离回滚复用原 URL；走远后释放，
-// 再次接近时从内存/磁盘缩略图缓存恢复。每个预览格有自己的裁切坐标。
-const imageSources = new WeakMap();
+// 路由拥有页面，阅读器仅暂停页面。仅真正离开路由时销毁观察器和已经解码的 URL。
 function resetScope() {
   scope?.abort();
-  images?.disconnect();
   scope = new AbortController();
-  const active = scope.signal;
-  const owned = new Map(),
-    offscreen = new Set();
-  function release(img) {
-    const url = owned.get(img);
-    if (url) URL.revokeObjectURL(url);
-    owned.delete(img);
-    img.removeAttribute('src');
+  images = imagePool(scope.signal);
+  return scope.signal;
+}
+
+// 宿主的 thumb 具有固定低优先级。在入口再分「眼前」和「一屏内」两队，
+// 缓冲区最多占一个名额；滑远立即撤销订阅，不把整个长列表塞入宿主队列。
+function imagePool(signal) {
+  const sources = new Map(),
+    visible = new Set(),
+    near = new Set(),
+    retained = new Set();
+  let paused = false,
+    frame = 0,
+    running = 0,
+    warming = 0;
+  function release(s) {
+    s.task?.abort();
+    s.task = null;
+    if (s.object) URL.revokeObjectURL(s.object);
+    s.object = null;
+    s.img.className = '';
+    s.img.removeAttribute('src');
+    retained.delete(s);
   }
-  active.addEventListener('abort', () => {
-    for (const url of owned.values()) URL.revokeObjectURL(url);
-    owned.clear();
-    offscreen.clear();
-  });
-  async function show(img) {
-    const source = imageSources.get(img);
-    if (!source || owned.has(img) || source.loading || source.failed) return;
-    const box = img.parentElement;
-    source.loading = true;
-    try {
-      const blob = await source.load(active);
-      if (active.aborted || !img.isConnected) return;
-      if (!blob) throw new Error(tr('暂时没有预览'));
-      const url = URL.createObjectURL(blob);
-      owned.set(img, url);
-      img.src = url;
-      await img.decode();
-    } catch {
-      if (active.aborted || !img.isConnected || !source.visible) return;
-      release(img);
-      source.failed = true;
-      const retry = h('span', 'thumb-retry', icon('refresh', 15), tr('重试'));
-      retry.setAttribute('role', 'button');
-      retry.setAttribute('aria-label', tr('重试图片'));
-      retry.tabIndex = 0;
-      retry.onclick = (e) => {
-        e.stopPropagation();
-        retry.remove();
-        source.failed = false;
-        show(img);
-      };
-      retry.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          e.stopPropagation();
-          retry.click();
-        }
-      };
-      box.append(retry);
-    } finally {
-      source.loading = false;
+  function queue() {
+    if (!frame && !paused && !signal.aborted) frame = requestAnimationFrame(drain);
+  }
+  function drain() {
+    frame = 0;
+    if (paused || signal.aborted || prefs.hidden) return;
+    for (const group of [visible, near]) {
+      const buffer = group === near;
+      for (const s of group) {
+        if (running >= 5 || (buffer && warming)) return;
+        if (!s.box.isConnected || s.object || s.task || s.retry) continue;
+        show(s, buffer);
+      }
     }
   }
-  images = new IntersectionObserver(
-    (entries) => {
-      if (active.aborted) return;
-      for (const entry of entries) {
-        const img = entry.target;
-        const source = imageSources.get(img);
-        if (!source) continue;
-        source.visible = entry.isIntersecting;
-        if (source.visible) {
-          offscreen.delete(img);
-          show(img);
-        } else if (owned.has(img) || source.loading) {
-          offscreen.add(img);
+  // 重试按钮保持为 tile 内独立的键盘命中区，事件不冒泡到阅读或详情入口。
+  function failure(s) {
+    const retry = (s.retry = h('span', 'thumb-retry', icon('refresh', 15), tr('重试')));
+    retry.setAttribute('role', 'button');
+    retry.setAttribute('aria-label', tr('重试图片'));
+    retry.tabIndex = 0;
+    retry.onclick = async (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (retry.hasAttribute('aria-busy')) return;
+      retry.setAttribute('aria-busy', 'true');
+      try {
+        if (s.url) await invalidateCover(s.url);
+        if (signal.aborted || s.retry !== retry || !s.box.isConnected) return;
+        retry.remove();
+        s.retry = null;
+        queue();
+      } catch (error) {
+        retry.removeAttribute('aria-busy');
+        if (retry.isConnected) toast(errorText(error));
+      }
+    };
+    retry.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        retry.click();
+      }
+    };
+    s.box.append(retry);
+  }
+  async function show(s, buffer) {
+    const task = (s.task = new AbortController());
+    ++running;
+    if (buffer) ++warming;
+    const start = performance.now();
+    try {
+      const blob = await s.load(task.signal);
+      if (task.signal.aborted || !s.box.isConnected) return;
+      if (!blob) throw Error(tr('暂时没有预览'));
+      s.img.src = s.object = URL.createObjectURL(blob);
+      await s.img.decode();
+      if (task.signal.aborted) return;
+      // 同帧命中的内存图直接显像，冷图只在实际解码完成后播放合成层淡入。
+      s.img.className = performance.now() - start < 16 ? 'ready hot' : 'ready';
+    } catch {
+      if (task.signal.aborted) return;
+      release(s);
+      if (s.box.isConnected) failure(s);
+    } finally {
+      if (s.task === task) s.task = null;
+      --running;
+      if (buffer) --warming;
+      queue();
+    }
+  }
+  const watch = (group, rootMargin) =>
+    new IntersectionObserver(
+      (entries) => {
+        if (paused || signal.aborted || prefs.hidden) return;
+        for (const { target, isIntersecting } of entries) {
+          const s = sources.get(target);
+          if (!s) continue;
+          if (isIntersecting) {
+            group.add(s);
+            retained.delete(s);
+          } else {
+            group.delete(s);
+            if (near.has(s) || visible.has(s)) continue;
+            if (s.task) release(s);
+            else if (s.object) retained.add(s);
+          }
         }
-      }
-      while (offscreen.size > 120) {
-        const img = offscreen.values().next().value;
-        offscreen.delete(img);
-        release(img);
-        if (!img.isConnected) images.unobserve(img);
-      }
+        // 已解码图片短距离回滚不重载，超过上限才归还最远的 ObjectURL。
+        while (retained.size > 120) release(retained.values().next().value);
+        queue();
+      },
+      { root: page, rootMargin },
+    );
+  const front = watch(visible, '0px'),
+    buffer = watch(near, '360px 0px');
+  function mount(s) {
+    if (!s.load || prefs.hidden) return;
+    if (!s.img.parentNode) s.box.append(s.img);
+    if (paused) return;
+    front.observe(s.box);
+    buffer.observe(s.box);
+  }
+  function forget(root) {
+    for (const box of root.querySelectorAll('.cover')) {
+      const s = sources.get(box);
+      if (!s) continue;
+      front.unobserve(box);
+      buffer.unobserve(box);
+      near.delete(s);
+      visible.delete(s);
+      release(s);
+      sources.delete(box);
+    }
+  }
+  function pause() {
+    paused = true;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    front.disconnect();
+    buffer.disconnect();
+    visible.clear();
+    near.clear();
+    for (const s of sources.values()) if (s.task) release(s);
+  }
+  signal.addEventListener(
+    'abort',
+    () => {
+      pause();
+      for (const s of sources.values()) release(s);
+      sources.clear();
     },
-    { root: page, rootMargin: '360px 0px' },
+    { once: true },
   );
-  return active;
+  return {
+    add(box, url, load) {
+      const img = h('img', '');
+      img.alt = '';
+      img.decoding = 'async';
+      const s = { box, url, load, img };
+      sources.set(box, s);
+      mount(s);
+    },
+    forget,
+    pause,
+    resume() {
+      paused = false;
+      for (const s of sources.values()) mount(s);
+    },
+    syncPrivacy() {
+      pause();
+      for (const s of sources.values()) {
+        release(s);
+        s.img.remove();
+        s.retry?.remove();
+        s.retry = null;
+        s.box.firstChild.replaceWith(icon(prefs.hidden ? 'blind' : 'book', 25));
+      }
+      this.resume();
+    },
+  };
 }
 function cover(item, preview = false) {
   const box = h('div', 'cover', icon(prefs.hidden ? 'blind' : 'book', 25));
   if (preview && item.width && item.height) box.style.aspectRatio = item.width + '/' + item.height;
-  if (!prefs.hidden && (preview ? item.thumb || item.local : item.cover)) {
-    const img = h('img', '');
-    img.alt = '';
-    img.decoding = 'async';
-    imageSources.set(img, {
-      load: (signal) =>
-        preview ? (item.local ? item.local(signal) : previewBlob(item, signal)) : thumb(item.cover, signal),
-    });
-    box.append(img);
-    images.observe(img);
-  }
+  const url = preview ? item.thumb : item.cover;
+  const load = preview
+    ? item.local || ((signal) => previewBlob(item, signal))
+    : (signal) => thumb(url, signal);
+  images.add(box, url, url || item.local ? load : null);
   return box;
 }
 
@@ -790,7 +1084,9 @@ function autoAppend(container, signal, more, append, label) {
   const end = h('div', 'stream-end muted');
   end.setAttribute('role', 'status');
   container.append(end);
-  let busy = false,
+  let pending,
+    paused = false,
+    manual = false,
     skipped = 0;
   const observer = new IntersectionObserver(
     (entries) => {
@@ -801,19 +1097,22 @@ function autoAppend(container, signal, more, append, label) {
   const stop = () => observer.disconnect();
   signal.addEventListener('abort', stop, { once: true });
   async function load() {
-    if (busy || signal.aborted || !end.isConnected || !more()) return;
-    busy = true;
+    if (pending || paused || signal.aborted || !end.isConnected || !more()) return;
+    const task = (pending = new AbortController());
+    const active = AbortSignal.any([signal, task.signal]);
+    manual = false;
     stop();
     end.replaceChildren(spin(tr('载入更多{0}…', label)));
     try {
-      const added = await append();
-      if (signal.aborted || !end.isConnected) return;
+      const added = await append(active);
+      if (active.aborted || !end.isConnected) return;
       if (!more()) {
         end.textContent = tr('已加载全部{0}', label);
         return;
       }
       skipped = added ? 0 : skipped + 1;
       if (skipped >= 3) {
+        manual = true;
         end.replaceChildren(
           tr('连续多页没有可显示的内容'),
           btn(
@@ -831,12 +1130,32 @@ function autoAppend(container, signal, more, append, label) {
       end.textContent = '';
       observer.observe(end);
     } catch (e) {
-      if (!signal.aborted && end.isConnected)
-        end.replaceChildren(h('span', '', errorText(e)), btn(tr('重试'), 'refresh', load, 'outline'));
+      if (active.aborted || !end.isConnected) return;
+      manual = true;
+      end.replaceChildren(h('span', '', errorText(e)), btn(tr('重试'), 'refresh', load, 'outline'));
     } finally {
-      busy = false;
+      if (pending === task) pending = null;
     }
   }
+  // 暂停可以反复发生。保留游标、手动重试和连续空页保护，恢复时重新判断是否触底。
+  page.addEventListener(
+    'suspend',
+    () => {
+      paused = true;
+      stop();
+      pending?.abort();
+      pending = null;
+    },
+    { signal },
+  );
+  page.addEventListener(
+    'resume',
+    () => {
+      paused = false;
+      if (!manual && more()) observer.observe(end);
+    },
+    { signal },
+  );
   observer.observe(end);
 }
 // 先呈现已掌握的信息，后台只补列表缺失的字段。启用标签屏蔽时，未核对的
@@ -851,8 +1170,61 @@ function paintGallery(r, heading, tools, body, signal) {
   const notice = h('div', 'list-notice');
   const cards = h('div', 'cards ' + prefs.view);
   const rows = new Map();
-  let hidden = 0,
-    failed = 0;
+  let hidden = 0;
+  // 观察卡片而非封面：开启隐图或尚待标签核对的占位也能进入高优先批次。
+  const visibleBooks = new Set(),
+    books = new WeakMap(),
+    failed = new Set();
+  const visibility = new IntersectionObserver(
+    (entries) => {
+      for (const { target, isIntersecting } of entries) {
+        const b = books.get(target);
+        if (!b || rows.get(b) !== target) continue;
+        if (isIntersecting) visibleBooks.add(b);
+        else visibleBooks.delete(b);
+      }
+    },
+    { root: page },
+  );
+  signal.addEventListener('abort', () => visibility.disconnect(), { once: true });
+  function track(b, tile) {
+    rows.set(b, tile);
+    books.set(tile, b);
+    visibility.observe(tile);
+  }
+  function supplement(missing) {
+    if (!missing.length) return;
+    // 等首轮布局和滚动恢复后再取可见集；后续批次由 hydrate 实时重排。
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (signal.aborted) return;
+        hydrate(missing, api(r.site), signal, update, {
+          visible: (b) => visibleBooks.has(b),
+          priority: 1,
+        }).catch(() => {
+          if (!signal.aborted)
+            update(
+              missing.filter((b) => pending.has(b)),
+              new Map(),
+            );
+        });
+      }),
+    );
+  }
+  function retryFailed() {
+    const missing = [...failed];
+    failed.clear();
+    for (const b of missing) {
+      pending.add(b);
+      if (rules.needsTags) {
+        const tile = ghostTile();
+        rows.get(b).replaceWith(tile);
+        track(b, tile);
+      }
+    }
+    status();
+    supplement(missing);
+  }
   heading.insertBefore(count, heading.children[1] || null);
   tools.append(notice);
   const message = h('div', 'listing-message');
@@ -873,45 +1245,32 @@ function paintGallery(r, heading, tools, body, signal) {
         hidden++;
         continue;
       }
-      const tile =
-        rules.needsTags && pending.has(b)
-          ? h('div', 'tile ghost', h('div', 'cover'), h('span', ''))
-          : galleryTile(b);
-      rows.set(b, tile);
+      const tile = rules.needsTags && pending.has(b) ? ghostTile() : galleryTile(b);
+      track(b, tile);
       fragment.append(tile);
     }
     cards.append(fragment);
     status();
-    if (missing.length)
-      hydrate(missing, api(r.site), signal, update).catch(() => {
-        if (!signal.aborted)
-          update(
-            missing.filter((b) => pending.has(b)),
-            new Map(),
-          );
-      });
+    supplement(missing);
     return rows.size - before;
   }
   function status() {
-    count.textContent = String(rows.size - (rules.needsTags ? pending.size : 0));
+    count.textContent = String(rows.size - (rules.needsTags ? pending.size + failed.size : 0));
     notice.replaceChildren();
     if (hidden) notice.append(btn(tr('已屏蔽 {0} 项', hidden), 'blind', blockPanel, 'link'));
     if (pending.size && rules.needsTags)
       notice.append(h('small', 'muted', tr('核对标签中 · {0}', pending.size)));
-    if (failed)
+    if (failed.size)
       notice.append(
         btn(
-          rules.needsTags ? tr('{0} 项未核对，暂时隐藏 · 重试', failed) : tr('补全页数失败 · 重试'),
+          rules.needsTags ? tr('{0} 项未核对，暂时隐藏 · 重试', failed.size) : tr('补全页数失败 · 重试'),
           'refresh',
-          () => {
-            r.scroll = page.scrollTop;
-            draw();
-          },
+          retryFailed,
           'link',
         ),
       );
     message.replaceChildren();
-    if (!rows.size && !failed && !r.data.next)
+    if (!rows.size && !failed.size && !r.data.next)
       message.append(
         empty(
           'search',
@@ -925,34 +1284,65 @@ function paintGallery(r, heading, tools, body, signal) {
   }
   function update(batch, found) {
     if (signal.aborted) return;
+    // 先记下可见的真实卡片及其屏幕位置。补全发布日期后可能插入更早的作品，
+    // 不以底部哨兵为锚，否则升序时会连带触发下一页。
+    let anchor, y;
+    if (favorites && page.scrollTop > 0) {
+      // Set 的顺序是进入视口的时刻，不是几何顺序。跳过被磨砂顶栏盖住的上一行。
+      const edge = bar.getBoundingClientRect().bottom;
+      for (const b of visibleBooks) {
+        const node = rows.get(b);
+        if (!node?.matches('button')) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.bottom <= edge || rect.top >= innerHeight) continue;
+        if (!anchor || Math.abs(rect.top - edge) < Math.abs(y - edge)) {
+          anchor = node;
+          y = rect.top;
+        }
+      }
+    }
     for (const b of batch) {
       pending.delete(b);
       const old = rows.get(b);
       if (!old) continue;
       if (!found.has(b)) {
-        failed++;
+        failed.add(b);
         if (rules.needsTags) {
-          old.remove();
-          rows.delete(b);
+          // 只留位置标记，重试成功后仍插回原位，绝不泄露未经核对的图。
+          const marker = document.createComment('pending');
+          visibility.unobserve(old);
+          visibleBooks.delete(b);
+          old.replaceWith(marker);
+          rows.set(b, marker);
         }
       } else if (rules.gallery(b)) {
+        visibility.unobserve(old);
+        visibleBooks.delete(b);
+        images.forget(old);
         old.remove();
         rows.delete(b);
         hidden++;
       } else if (rules.needsTags) {
         const tile = galleryTile(b);
+        visibility.unobserve(old);
         old.replaceWith(tile);
-        rows.set(b, tile);
+        track(b, tile);
       } else {
         // 不重建已经显示的图片，避免网络慢时读者看到二次闪烁。
         const art = old.querySelector('.cover');
         if (b.pages && !art.querySelector('.pages')) art.append(h('span', 'pages', pageCount(b.pages)));
-        old.querySelector('.caption strong').textContent = titleOf(b);
+        old.title = old.querySelector('.caption strong').textContent = titleOf(b);
+        old.querySelector('.by:not(.ellipsis)').textContent = favorites
+          ? text(favoriteDate(b, record(b)), b.uploader)
+          : text(b.uploader, b.posted);
+        readingProgress(art, b, record(b).page);
         old.querySelector('.meta .ellipsis').textContent = text(category(b.category), lang(b.language));
         old.querySelector('.by.ellipsis').textContent = b.tags.slice(0, 5).join('   ');
       }
     }
+    if (favorites && usesPostedOrder(r)) reorder(false);
     status();
+    if (anchor?.isConnected) page.scrollTop += anchor.getBoundingClientRect().top - y;
   }
   append(favorites ? favoriteItems(r) : r.data.items);
   const reorder = (reset = true) => {
@@ -961,13 +1351,18 @@ function paintGallery(r, heading, tools, body, signal) {
     for (const b of favoriteItems(r, loaded)) {
       const tile = rows.get(b);
       if (!tile) continue;
-      const date = tile.querySelector('.by:not(.ellipsis)');
-      if (date) date.textContent = text(favoriteDate(b, record(b)), b.uploader);
+      const date = tile.querySelector?.('.by:not(.ellipsis)');
+      if (date && reset) {
+        const value = text(favoriteDate(b, record(b)), b.uploader);
+        if (date.textContent !== value) date.textContent = value;
+      }
       if (cursor !== tile) cards.insertBefore(tile, cursor);
       else cursor = cursor.nextSibling;
     }
     if (reset) page.scrollTop = 0;
   };
+  // 首批可能由 missingMetadata 直接补上日期；仅按发布日期排序时需要校正。
+  if (favorites && usesPostedOrder(r)) reorder(false);
   const refreshOrder = favorites && favoriteTools(r, tools, { go, draw, stack, signal, reorder });
   // 与站点返回的原始游标绑定，不能用排序后的首尾画廊号计算页码。
   const data = r.data;
@@ -975,11 +1370,11 @@ function paintGallery(r, heading, tools, body, signal) {
     body,
     signal,
     () => !!data.next,
-    async () => {
+    async (active) => {
       const url = data.next;
       if (visited.has(url)) throw Error(tr('站点重复返回了翻页地址，请刷新列表。'));
-      const next = await api(r.site).list({ feed: r.feed, url }, signal);
-      signal.throwIfAborted();
+      const next = await api(r.site).list({ feed: r.feed, url }, active);
+      active.throwIfAborted();
       if (favorites && data.favoriteOrder !== next.favoriteOrder)
         throw Error(tr('站点排序已变化，请刷新收藏列表。'));
       const fresh = next.items.filter((b) => !loaded.has(b.gid));
@@ -1002,18 +1397,83 @@ function detailTitle() {
   if (here.query) return here.feed === 'favorites' ? tr('云端收藏 · 搜索结果') : tr('搜索结果');
   return feeds[here.feed][0];
 }
+// 分区和分类共用一根底标。只在选项变化/容器改宽时量几何；滚动只切换两侧渐隐。
+function trackStrip(strip, signal) {
+  const edges = () => {
+    strip.classList.toggle('fade-left', strip.scrollLeft > 1);
+    strip.classList.toggle('fade-right', strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1);
+  };
+  function position(animate) {
+    const target = strip.querySelector('.current');
+    if (!target || !strip.clientWidth) return;
+    const x = target.offsetLeft,
+      width = target.offsetWidth;
+    strip.style.setProperty('--tab-x', x + 'px');
+    strip.style.setProperty('--tab-w', width);
+    const left = x - strip.scrollLeft;
+    if (left < 14 || left + width > strip.clientWidth - 14)
+      strip.scrollTo({
+        left: x - (strip.clientWidth - width) / 2,
+        behavior: animate && !reduced.matches ? 'smooth' : 'instant',
+      });
+    edges();
+    strip.classList.add('tracked');
+  }
+  const observer = new ResizeObserver(() => position(false));
+  observer.observe(strip);
+  signal?.addEventListener('abort', () => observer.disconnect(), { once: true });
+  strip.addEventListener('scroll', edges, { passive: true, signal });
+  return (selected) => {
+    Array.from(strip.children).forEach((b, i) => {
+      const on = selected(i);
+      b.classList.toggle('current', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    position(strip.classList.contains('tracked'));
+  };
+}
+
+// 列表三段骨架只建一次。切分类只替换数据区和上下文工具，不取下分类节点。
+let listing;
+function listFrame() {
+  const title = h('h1');
+  const heading = h('div', 'heading', title);
+  const cats = h('div', 'cats');
+  const tools = h('div', 'tools', cats);
+  const body = h('div', 'body');
+  const choose = (mask) => applyFilters({ ...snapshot(here), exclude: mask }, true);
+  cats.append(
+    btn(tr('全部'), null, () => choose(0)),
+    ...categories.map(([id, en, label]) => btn(label, null, () => choose(1023 ^ id), '', en)),
+  );
+  return { heading, tools, body, title, cats, select: trackStrip(cats) };
+}
+function clearList() {
+  const { heading, tools, body, title, cats } = listing;
+  heading.replaceChildren(title);
+  tools.className = 'tools';
+  for (const el of Array.from(tools.children)) if (el !== cats) el.remove();
+  body.replaceChildren();
+  body.removeAttribute('aria-busy');
+}
 async function draw() {
   const signal = resetScope(),
     r = here;
-  page.replaceChildren();
+  delete r.invalidated;
   page.scrollTop = 0;
+  syncScroll();
   shell.style.setProperty('--card', prefs.size + 'px');
-  if (r.book) return drawDetail(r, signal);
-  const heading = h('div', 'heading', h('h1', '', detailTitle()));
-  const body = h('div', 'body');
-  const tools = h('div', 'tools');
-  page.append(heading, tools, body);
-  if (!local(r.feed) && !me.loggedIn && ['favorites', 'watched', 'tags'].includes(r.feed)) {
+  if (r.book) {
+    // 列表外框会跨路由复用，不能让已离开的长列表仍被 body 或工具按钮闭包持有。
+    if (listing?.heading.isConnected) clearList();
+    return drawDetail(r, signal);
+  }
+  const { heading, tools, body, title } = (listing ??= listFrame());
+  if (!heading.isConnected) page.replaceChildren(heading, tools, body);
+  title.textContent = detailTitle();
+  clearList();
+  feedTools(r, heading, tools);
+  if (!me.loggedIn && ['favorites', 'watched', 'tags'].includes(r.feed)) {
     body.append(
       empty(
         'user',
@@ -1024,30 +1484,53 @@ async function draw() {
     );
     return;
   }
+  let delay;
   try {
     if (local(r.feed)) renderLocal(r, heading, tools, body);
     else if (r.feed === 'tags') await renderTags(r, body, signal);
     else {
       if (!r.data) {
-        body.append(skeleton());
+        // 目录缓存也经 Promise 返回。不要为这些同帧完成的读取创建骨架或播放动画。
+        body.setAttribute('aria-busy', 'true');
+        delay = setTimeout(() => {
+          if (!signal.aborted) skeleton(body);
+        }, 80);
         const data = await api(r.site).list(r, signal);
         if (signal.aborted) return;
         r.data = data;
       }
-      feedTools(r, heading, tools);
       paintGallery(r, heading, tools, body, signal);
     }
-    if (!signal.aborted) page.scrollTop = r.scroll || 0;
+    if (!signal.aborted) {
+      page.scrollTop = r.scroll || 0;
+      syncScroll();
+    }
   } catch (e) {
     if (!signal.aborted) body.replaceChildren(failure(e));
+  } finally {
+    clearTimeout(delay);
+    if (!signal.aborted) body.removeAttribute('aria-busy');
   }
 }
-function skeleton() {
-  return h(
+function ghostTile() {
+  const tile = h(
     'div',
-    'cards ' + prefs.view,
-    ...Array.from({ length: 12 }, () => h('div', 'tile ghost', h('div', 'cover'), h('span', ''))),
+    'tile ghost',
+    h('div', 'cover'),
+    h('div', 'caption', h('strong', '', h('i'), h('i')), h('div', 'meta', h('i'))),
   );
+  tile.setAttribute('aria-hidden', 'true');
+  return tile;
+}
+function skeleton(body) {
+  // 与真实卡片共用 grid-template 和标题行高，只绘制一屏加一行。
+  const cards = h('div', 'cards skeleton ' + prefs.view, ghostTile());
+  body.append(cards);
+  const columns = prefs.view === 'list' ? 1 : getComputedStyle(cards).gridTemplateColumns.split(' ').length;
+  const height = cards.firstChild.offsetHeight || 140;
+  const count = columns * (Math.ceil(page.clientHeight / height) + 1);
+  for (let i = 1; i < count; i++) cards.append(ghostTile());
+  return cards;
 }
 function failure(e) {
   if (errorReason(e).startsWith('ExHentai 未确认访问权限')) {
@@ -1071,19 +1554,17 @@ function failure(e) {
   );
 }
 function feedTools(r, heading, tools) {
-  if (['home', 'watched'].includes(r.feed)) {
+  const { cats, select } = listing;
+  // 只有这两个入口支持 f_cats。收藏和排行榜保留原有分组/时间协议，不能附加伪筛选。
+  cats.hidden = !['home', 'watched'].includes(r.feed);
+  if (r.feed === 'favorites' && me.loggedIn) {
+    tools.classList.add('favorite-tools');
+    tools.append(favoriteFolder(r, go));
+  }
+  if (!cats.hidden) {
     if (r.query || filterSummary(r, categories)) heading.append(h('div', 'spacer'), pinButton(r));
-    const cats = h('div', 'cats');
-    const set = (mask) => applyFilters({ ...snapshot(r), exclude: mask });
     const mask = r.exclude || 0;
-
-    cats.append(
-      btn(tr('全部'), null, () => set(0), !mask ? 'current' : ''),
-      ...categories.map(([id, en, t]) =>
-        btn(t, null, () => set(1023 ^ id), mask && !(mask & id) ? 'current' : '', en),
-      ),
-    );
-    tools.append(cats);
+    select((i) => (i ? !!mask && !(mask & categories[i - 1][0]) : !mask));
     const summary = filterSummary(r, categories, false);
     if (summary)
       tools.append(btn(summary, 'filter', () => filterPanel(r.query || ''), 'active filter-summary'));
@@ -1092,7 +1573,7 @@ function feedTools(r, heading, tools) {
         btn(
           tr('重置筛选'),
           'refresh',
-          () => applyFilters({ feed: r.feed, query: r.query || '', exclude: 0 }),
+          () => applyFilters({ feed: r.feed, query: r.query || '', exclude: 0 }, true),
           'link',
         ),
       );
@@ -1113,11 +1594,7 @@ function galleryTile(item) {
     art = cover(item);
   if (item.pages) art.append(h('span', 'pages', pageCount(item.pages)));
   favoriteFlag(art, item);
-  if (r.page && item.pages) {
-    const read = h('i', 'progress');
-    read.style.width = (100 * r.page) / item.pages + '%';
-    art.append(read);
-  }
+  readingProgress(art, item, r.page);
   const rating = item.rating ? h('span', 'rating', icon('star', 13), item.rating.toFixed(1)) : null;
   const label = h(
     'div',
@@ -1147,7 +1624,7 @@ function details(item, offline = false) {
 }
 // 屏蔽是本机偏好，不隐式修改账号的「关注标签」。表单先编辑副本，只有保存才生效。
 function blockPanel() {
-  shell.classList.remove('expanded');
+  drawer(false);
   const draft = { blockEnabled: prefs.blockEnabled !== false, blockLocal: !!prefs.blockLocal };
   const tabs = h('div', 'rule-tabs');
   const editor = h('textarea', 'input rule-editor');
@@ -1292,8 +1769,9 @@ function bookMenu(b, art) {
   );
 }
 async function copy(value) {
-  await attempt(async () => {
+  await attempt(async (owner) => {
     await invoke({ op: 'copy', text: value });
+    if (owner.aborted) return;
     dismiss();
     toast(tr('已复制'));
   });
@@ -1309,11 +1787,12 @@ function renderLocal(r, head, tools, body) {
     if (before > list.length)
       tools.append(btn(tr('已屏蔽 {0} 项', before - list.length), 'blind', blockPanel, 'link'));
   }
-  head.append(h('span', 'count', list.length));
+  const count = h('span', 'count', list.length);
+  head.append(count);
   const when = (x) => (key === 'shelf' ? x.added : key === 'job' ? x.job.since : x.seen);
   list.sort((a, b) => (when(b) || 0) - (when(a) || 0));
   if (key === 'job') tools.append(downloadLocation());
-  if (!list.length) {
+  function noBooks() {
     const instructions = {
       history: tr('开始阅读后，进度会保存在这里。'),
       shelf: tr('没有可显示的旧版记录，请检查屏蔽规则。'),
@@ -1328,8 +1807,8 @@ function renderLocal(r, head, tools, body) {
         btn(tr('浏览画廊'), 'book', () => go(path('home')), 'primary'),
       ),
     );
-    return;
   }
+  if (!list.length) return noBooks();
   if (key === 'seen')
     head.append(
       h('div', 'spacer'),
@@ -1341,20 +1820,21 @@ function renderLocal(r, head, tools, body) {
       ),
     );
   if (key === 'job') {
-    const running = tasks.active || tasks.queue.length;
-    head.append(
-      h('div', 'spacer'),
-      btn(
-        running ? tr('全部暂停') : tr('继续未完成'),
-        running ? 'pause' : 'play',
-        () => {
-          for (const { item, job } of list)
-            if (job.done < item.pages) running ? tasks.pause(item) : tasks.add(item);
-          draw();
-        },
-        'outline',
-      ),
+    const all = btn(
+      tr('全部暂停'),
+      'pause',
+      () => {
+        const pause = !!tasks.active || !!tasks.queue.length;
+        for (const { item } of list) {
+          const job = record(item).job;
+          if (job && job.done < item.pages && !moving.has(keyOf(item)))
+            pause ? tasks.pause(item) : tasks.add(item);
+        }
+      },
+      'outline all-jobs',
     );
+    head.append(h('div', 'spacer'), all);
+    syncAllJobs(all);
     tools.append(h('small', 'muted', tr('切换标签时暂停新请求，返回后继续。重开扩展可手动续传。')));
   }
   if (key === 'shelf') {
@@ -1367,77 +1847,157 @@ function renderLocal(r, head, tools, body) {
         btn(
           g || tr('全部'),
           null,
-          () => {
+          (e) => {
             r.group = g;
-            draw();
+            for (const button of tools.querySelectorAll('.shelf-filter'))
+              button.classList.toggle('active', button === e.currentTarget);
+            show();
           },
-          g === r.group ? 'active' : '',
+          'shelf-filter ' + (g === r.group ? 'active' : ''),
         ),
       );
-    if (r.group) list = list.filter((v) => v.shelf === r.group);
   }
   const filter = input(tr('在此查找'), r.term || '', 'search');
   tools.append(filter);
-  function show() {
-    const q = (r.term || '').trim().toLowerCase();
-    const found = list.filter(({ item }) =>
-      [item.title, item.titleJpn, item.uploader, ...(item.tags || [])].join(' ').toLowerCase().includes(q),
-    );
-    if (!found.length)
-      return body.replaceChildren(empty('search', tr('没找到相关画廊'), tr('请换个关键词。')));
-    if (key === 'shelf') return body.replaceChildren(galleryList(found.map((v) => v.item)));
-    body.replaceChildren(
-      ...found.map(({ item: b, page: at, seen, marks, job }) => {
-        const offline = !!job && job.done === b.pages;
-        const art = cover(b),
-          title = btn(titleOf(b), null, () => details(b, offline), 'row-title');
-        art.onclick = title.onclick;
-        const box = h(
-          'div',
-          'row-body',
-          title,
-          h(
-            'small',
-            'muted',
-            text(
-              names[b.site],
-              pageCount(b.pages),
-              seen && new Date(seen).toLocaleString(htmlLocale(), { hour12: false }),
-            ),
-          ),
-        );
-        const actions = buttons(
-          btn(at ? tr('续读 {0}', at) : tr('阅读'), 'book', () => read(b, at || 1), 'outline'),
-        );
-        if (key === 'marks')
-          box.append(
-            buttons(...marks.map((n) => btn(tr('第 {0} 页', n), 'mark', () => read(b, n), 'active'))),
-          );
-        if (key === 'seen')
-          actions.append(
-            btn(
-              '',
-              'close',
-              () => {
-                patchBook(b, { page: null, seen: null });
-                draw();
-              },
-              '',
-              tr('移除历史'),
-            ),
-          );
-        if (key === 'job') {
-          box.append(jobLine(b));
-          actions.id = 'job-' + keyOf(b);
-          jobActions(b, actions);
-        }
-        return h('div', 'book-row', art, box, actions);
-      }),
-    );
+  // 把可搜索文本折叠一次。输入、分组和移除共用一份有序索引，保留交集里的行和图片。
+  const rows = new Map();
+  const host = key === 'shelf' ? galleryList([]) : body;
+  if (host !== body) body.append(host);
+  const none = empty('search', tr('没找到相关画廊'), tr('请换个关键词。'));
+  for (const row of list) {
+    const { item } = row;
+    row.id = keyOf(item);
+    row.index = [item.title, item.titleJpn, item.uploader, ...(item.tags || [])].join(' ').toLowerCase();
   }
-  filter.oninput = () => {
-    r.term = filter.value;
-    show();
+  const { signal } = scope;
+  function remove(row, animate = false) {
+    const el = rows.get(row.id);
+    list = list.filter((v) => v !== row);
+    count.textContent = String(list.length);
+    if (!el) return;
+    rows.delete(row.id);
+    images.forget(el);
+    const finish = () => {
+      el.remove();
+      if (signal.aborted) return;
+      if (list.length) show();
+      else {
+        head.querySelector('button')?.remove();
+        filter.remove();
+        none.remove();
+        noBooks();
+      }
+    };
+    if (!animate || reduced.matches) return finish();
+    el.inert = true;
+    el.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateX(10px)' }], {
+      duration: 130,
+      easing: 'ease-out',
+    }).finished.then(finish, finish);
+  }
+  function makeRow(row) {
+    const { item: b } = row;
+    if (key === 'shelf') return galleryTile(b);
+    const art = cover(b);
+    const title = btn(titleOf(b), null, () => details(b, record(b).job?.done === b.pages), 'row-title');
+    art.onclick = title.onclick;
+    const box = h('div', 'row-body', title, h('small', 'muted'));
+    const actions = buttons(btn(tr('阅读'), 'book', () => read(b, row.page || 1), 'outline'));
+    if (key === 'marks') box.append(buttons());
+    if (key === 'seen')
+      actions.append(
+        btn(
+          '',
+          'close',
+          () => {
+            patchBook(b, { page: null, seen: null });
+            remove(row, true);
+          },
+          '',
+          tr('移除历史'),
+        ),
+      );
+    if (key === 'job') {
+      box.append(jobLine(b));
+      actions.id = 'job-' + row.id;
+      jobActions(b, actions);
+    }
+    const el = h('div', 'book-row', art, box, actions);
+    updateRow(row, el);
+    return el;
+  }
+  function updateRow(row, el) {
+    const { item: b, page: at, seen, marks } = row;
+    const art = el.querySelector('.cover');
+    readingProgress(art, b, at);
+    if (key === 'shelf') return;
+    el.querySelector('.row-body > small').textContent = text(
+      names[b.site],
+      pageCount(b.pages),
+      seen && new Date(seen).toLocaleString(htmlLocale(), { hour12: false }),
+    );
+    if (key !== 'job') labelButton(el.lastChild.firstChild, at ? tr('续读 {0}', at) : tr('阅读'));
+    if (key === 'marks') patchMarks(el.querySelector('.row-body .actions'), b, marks, 'active');
+  }
+  function show() {
+    if (signal.aborted || !list.length) return;
+    const q = (r.term || '').trim().toLowerCase();
+    const found = list.filter((v) => (!r.group || r.group === v.shelf) && v.index.includes(q));
+    const keep = new Set(found.map((v) => v.id));
+    for (const [id, el] of rows) {
+      if (keep.has(id)) continue;
+      images.forget(el);
+      el.remove();
+      rows.delete(id);
+    }
+    if (!found.length) return body.append(none);
+    none.remove();
+    let cursor = host.firstChild;
+    for (const row of found) {
+      let el = rows.get(row.id);
+      if (!el) {
+        el = makeRow(row);
+        rows.set(row.id, el);
+      }
+      if (el === cursor) cursor = cursor.nextSibling;
+      else host.insertBefore(el, cursor);
+    }
+  }
+  // 阅读器与原生图集走同一个局部补丁，列表位置不因阅读时间变化而重排。
+  page.addEventListener(
+    'book-change',
+    ({ detail }) => {
+      const row = list.find((v) => v.id === detail.key);
+      if (!row) return;
+      const saved = record(row.item);
+      if ((key === 'marks' && !saved.marks?.length) || (key === 'job' && !saved.job)) return remove(row);
+      row.page = saved.page;
+      row.seen = saved.seen;
+      row.marks = saved.marks;
+      if (rows.has(row.id)) updateRow(row, rows.get(row.id));
+    },
+    { signal },
+  );
+  let frame,
+    editing = false;
+  function schedule() {
+    if (editing || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (editing || signal.aborted) return;
+      r.term = filter.value;
+      show();
+    });
+  }
+  filter.addEventListener('compositionstart', () => {
+    editing = true;
+  });
+  filter.addEventListener('compositionend', () => {
+    editing = false;
+    schedule();
+  });
+  filter.oninput = (e) => {
+    if (!e.isComposing) schedule();
   };
   show();
 }
@@ -1506,8 +2066,9 @@ function repairBook(b, button) {
 function moveBook(b) {
   const key = keyOf(b);
   const book = new Book(b);
-  return attempt(async () => {
+  return attempt(async (owner) => {
     const dir = await invoke({ op: 'downloadDir' });
+    if (owner.aborted) return;
     if (!dir.custom) throw Error(tr('请先选择下载文件夹。'));
     const move = btn(
       tr('移动'),
@@ -1545,7 +2106,7 @@ function moveBook(b) {
   });
 }
 function jobLine(b) {
-  const el = h('div', 'job');
+  const el = h('div', 'job', h('progress'), h('small', 'muted', ' '));
   el.id = 'progress-' + keyOf(b);
   updateJob(b, el);
   return el;
@@ -1565,7 +2126,7 @@ function updateJob(b, el) {
             ? errorText(job.error)
             : tr('已暂停');
   const chunk = active && tasks.active.progress;
-  const progress = h('progress', '');
+  const [progress, status] = el.children;
   progress.max = b.pages;
   progress.value = job.done;
   const mb = (v) => (v / 1048576).toFixed(2) + ' MB';
@@ -1583,31 +2144,37 @@ function updateJob(b, el) {
           (chunk.speed < 1048576 ? Math.round(chunk.speed / 1024) + ' KB/s' : mb(chunk.speed) + '/s'),
       )
     : '';
-  el.replaceChildren(
-    progress,
-    h(
-      'small',
-      job.error ? 'problem' : 'muted',
-      text(
-        state,
-        job.done + ' / ' + b.pages,
-        job.original ? tr('原图优先') : tr('标准'),
-        transfer,
-        moving.has(keyOf(b))
-          ? tr('正在移动…')
-          : job.storage === 'external'
-            ? tr('自选目录')
-            : job.storage === 'new'
-              ? active && tr('准备目录中')
-              : tr('插件目录'),
-      ),
-    ),
+  status.className = job.error ? 'problem' : 'muted';
+  status.firstChild.data = text(
+    state,
+    job.done + ' / ' + b.pages,
+    job.original ? tr('原图优先') : tr('标准'),
+    transfer,
+    moving.has(keyOf(b))
+      ? tr('正在移动…')
+      : job.storage === 'external'
+        ? tr('自选目录')
+        : job.storage === 'new'
+          ? active && tr('准备目录中')
+          : tr('插件目录'),
   );
+  progress.setAttribute('aria-label', state);
 }
 function jobActions(b, container) {
   const j = record(b).job;
   if (!j) return;
   const pending = tasks.includes(b);
+  // 完成一页不是任务状态变更。同一状态的动作和键盘焦点不必重新创建。
+  const state = [
+    j.done === b.pages,
+    j.storage,
+    !!j.error,
+    pending,
+    tasks.active?.key === keyOf(b),
+    moving.has(keyOf(b)),
+  ].join(':');
+  if (container.dataset.state === state) return;
+  container.dataset.state = state;
   container.replaceChildren(
     btn(tr('阅读'), 'book', () => read(b, record(b).page || 1), 'outline'),
     j.done === b.pages
@@ -1657,7 +2224,7 @@ function jobActions(b, container) {
             tasks.pause(b);
             await invoke({ op: 'remove', prefix: keyOf(b) });
             patchBook(b, { job: null });
-            draw();
+            bookChanged(b);
           },
         ),
       '',
@@ -1668,33 +2235,49 @@ function jobActions(b, container) {
     for (const button of container.querySelectorAll('button')) button.disabled = true;
   }
 }
+// 下载字节通知可在一帧内到达多次，只读最新样本，不替换 progress 和文本节点。
+// 暂停/继续等状态切换同步生效，防止按钮在下一帧前响应过期动作。
+const pendingJobs = new Map();
+let jobFrame;
+function syncAllJobs(button) {
+  if (!button) return;
+  const active = !!tasks.active || tasks.queue.length > 0;
+  const title = active ? tr('全部暂停') : tr('继续未完成');
+  if (button.title === title) return;
+  button.firstChild.replaceWith(icon(active ? 'pause' : 'play'));
+  labelButton(button, title);
+}
 function downloadUpdate(b, progressOnly) {
-  const el = $('#progress-' + keyOf(b));
+  const key = keyOf(b);
+  if (progressOnly) {
+    pendingJobs.set(key, b);
+    if (!jobFrame)
+      jobFrame = requestAnimationFrame(() => {
+        jobFrame = 0;
+        for (const [id, item] of pendingJobs) {
+          const el = $('#progress-' + id);
+          if (el) updateJob(item, el);
+        }
+        pendingJobs.clear();
+      });
+    return;
+  }
+  pendingJobs.delete(key);
+  const el = $('#progress-' + key);
   if (el) updateJob(b, el);
-  if (progressOnly) return;
-  const controls = $('#job-' + keyOf(b));
+  const controls = $('#job-' + key);
   if (controls) jobActions(b, controls);
   const count = $('.badge');
   if (count) count.textContent = tasks.queue.length + Number(!!tasks.active) || '';
-  if (here?.feed === 'downloads' && !here.book) {
-    const all = $('.heading button');
-    if (all) {
-      const active = !!tasks.active || tasks.queue.length > 0;
-      all.replaceChildren(icon(active ? 'pause' : 'play'), active ? tr('全部暂停') : tr('继续未完成'));
-      all.onclick = () => {
-        for (const { item, job } of allBooks())
-          if (job && job.done < item.pages) active ? tasks.pause(item) : tasks.add(item);
-        draw();
-      };
-    }
-  }
+  syncAllJobs($('.all-jobs'));
   const act = $('#download-book');
-  if (act && here.book && keyOf(b) === keyOf(here.book)) downloadLabel(b, act);
+  if (act && here.book && key === keyOf(here.book)) downloadLabel(b, act);
 }
 function downloadLabel(b, act) {
   const job = record(b).job;
   const done = job?.done === b.pages;
   const label = done ? tr('已下载') : job ? tr('管理下载') : tr('下载');
+  if (act.getAttribute('aria-label') === label && act.firstElementChild) return;
   act.replaceChildren(icon(done ? 'tick' : 'down'), label);
   act.title = job ? tr('下载管理') : tr('下载到默认目录');
   act.setAttribute('aria-label', label);
@@ -1782,14 +2365,39 @@ function downloadButton(b) {
 }
 
 // 插件阅读器与原生图集共用书页索引。已收齐的本地图集无需解析任何 /s/。
+function readingProgress(art, item, at) {
+  const old = art.querySelector('.progress');
+  if (!at || !item.pages) return old?.remove();
+  const progress = old || h('i', 'progress');
+  progress.style.width = Math.min(100, (100 * at) / item.pages) + '%';
+  if (!old) art.append(progress);
+}
+// 书签按页号复用；关书时保留仍然存在的触发按钮，便于焦点精确归还。
+function patchMarks(host, b, marks, style) {
+  const old = new Map(Array.from(host.children, (el) => [+el.dataset.page, el]));
+  let next = host.firstChild;
+  for (const n of marks) {
+    const el = old.get(n) || btn(tr('第 {0} 页', n), 'mark', () => read(b, n), style);
+    el.dataset.page = n;
+    if (el === next) next = next.nextSibling;
+    else host.insertBefore(el, next);
+    old.delete(n);
+  }
+  for (const el of old.values()) el.remove();
+}
+function bookChanged(item) {
+  page.dispatchEvent(new CustomEvent('book-change', { detail: { key: keyOf(item) } }));
+}
 function read(item, start = 1) {
   const book = new Book(item);
   restoreFocus = document.activeElement;
   $('#notice').classList.remove('show');
   here.scroll = page.scrollTop;
+  // 只借走绘制面。暂停观察器和追加请求，但保留 DOM、已解码封面和路由控制器。
+  images.pause();
+  page.dispatchEvent(new Event('suspend'));
   shell.hidden = true;
   reader.hidden = false;
-  scope?.abort();
   stopReading = openReader({
     root: reader,
     title: titleOf(item),
@@ -1803,6 +2411,7 @@ function read(item, start = 1) {
         throw Error(errorText(e));
       }),
     preview: (n, opts) => book.preview(n, opts),
+    stage: (n, opts) => book.stage(n, opts),
     saveSettings: configure,
     progress: (n) => remember(item, n),
     bookmarks: record(item).marks || [],
@@ -1813,8 +2422,16 @@ function read(item, start = 1) {
       stopReading = null;
       reader.hidden = true;
       shell.hidden = false;
+      page.scrollTop = here.scroll;
       if (languagePending) refreshLanguage();
-      else draw();
+      else if (here.invalidated) draw();
+      else {
+        bookChanged(item);
+        page.scrollTop = here.scroll;
+        syncScroll();
+        images.resume();
+        page.dispatchEvent(new Event('resume'));
+      }
       (restoreFocus?.isConnected ? restoreFocus : page).focus({ preventScroll: true });
     },
   });
@@ -1826,7 +2443,7 @@ const nativeGalleries = new Map();
 function rememberNative(item, n) {
   if (!prefs.history) return;
   remember(item, n);
-  page.dispatchEvent(new CustomEvent('native-page', { detail: { key: keyOf(item), n } }));
+  bookChanged(item);
 }
 window.chrome?.webview?.addEventListener('message', ({ data: m }) => {
   if (m?.type !== 'gallery_progress' && m?.type !== 'gallery_closed') return;
@@ -1897,7 +2514,7 @@ function native(book, page) {
           const next = result?.start + result?.count;
           if (here.book && (here.nativeNext || next <= b.pages)) {
             here.nativeNext = next <= b.pages ? next : undefined;
-            if (!stopReading) draw();
+            bookChanged(b);
           }
         } finally {
           busy.remove();
@@ -1908,31 +2525,95 @@ function native(book, page) {
   const signal = modal(heading, content, [btn(tr('取消'), null, dismiss), open]);
   if (offline) open.click();
 }
+// Hero 的封面、主标题、指标与页签在路由切换这一帧就位。网络只补字段，
+// 不允许在尚未取得完整的页码索引时启动阅读、下载或账号写操作。
+function heroMetrics(b) {
+  return [
+    info(tr('页数'), b.pages || '—'),
+    b.size && info(tr('文件大小'), b.size),
+    b.rating > 0 && info(tr('评分'), text(b.rating.toFixed(2), b.ratingCount && tr('{0} 人', b.ratingCount))),
+    b.favoriteCount != null && info(tr('收藏人数'), b.favoriteCount),
+  ].filter(Boolean);
+}
 async function drawDetail(r, signal) {
   const item = r.book;
+  if (r.offline) r.data = item;
+  const first = r.data || item;
+  const eyebrow = (b) => text(names[b.site], category(b.category), lang(b.language), b.posted?.slice(0, 10));
+  let art = cover(first);
+  const meta = h('div', 'eyebrow', eyebrow(first));
+  const title = h('h1', '', titleOf(first));
+  const metrics = h('div', 'metrics', heroMetrics(first));
+  const actions = buttons();
+  const header = h('div', 'synopsis', meta, title, metrics, actions);
+  const hero = h('div', 'summary', art, header);
+  const tabs = h('div', 'tabs'),
+    content = h('div', 'tab-body');
+  const items = h('div', 'details', hero, tabs, content);
+  const sections = r.offline ? ['页面预览', '书签'] : ['页面预览', '书签', '评论', '磁力'];
+  if (!sections.includes(r.section)) r.section = sections[0];
+  let render;
+  const buttonsByTab = sections.map((name) =>
+    btn(tr(name), null, () => {
+      if (r.section === name) return;
+      r.section = name;
+      activate((i) => sections[i] === name);
+      render?.();
+    }),
+  );
+  tabs.append(...buttonsByTab);
+  page.replaceChildren(items);
+  const activate = trackStrip(tabs, signal);
+  activate((i) => sections[i] === r.section);
   if (!r.data) {
-    page.append(spin(tr('正在载入画廊…')));
+    items.setAttribute('aria-busy', 'true');
+    const wait = btn(tr('正在载入画廊…'), 'book', null, 'outline');
+    wait.disabled = true;
+    actions.append(wait);
     try {
-      r.data = r.offline ? item : await api(item.site).detail(item, 0, signal);
+      const result = await api(item.site).detail(item, 0, signal);
+      if (signal.aborted) return;
+      r.data = result;
     } catch (e) {
       if (signal.aborted) return;
       const error = failure(e);
       if (item.pages && record(item).item)
         error.append(btn(tr('从本地缓存阅读'), 'book', () => read(item, record(item).page || 1), 'outline'));
-      return page.replaceChildren(error);
+      actions.remove();
+      tabs.remove();
+      return content.replaceChildren(error);
+    } finally {
+      items.removeAttribute('aria-busy');
     }
   }
-  if (signal.aborted) return;
   const b = r.data,
-    service = api(b.site),
     rec = record(b);
-  const art = cover(b);
+  if (b.cover !== first.cover) {
+    images.forget(hero);
+    const next = cover(b);
+    art.replaceWith(next);
+    art = next;
+  }
+  meta.textContent = eyebrow(b);
+  title.textContent = titleOf(b);
+  metrics.replaceChildren(...heroMetrics(b));
+  if (b.titleJpn && b.title !== b.titleJpn)
+    metrics.before(h('p', 'subline', prefs.japanese ? b.title : b.titleJpn));
+  if (b.uploader)
+    metrics.before(btn(b.uploader, 'user', () => search('uploader:"' + b.uploader + '"', true), 'link'));
   let at = rec.page || 1;
   const resumeLabel = () => (at > 1 ? tr('继续阅读 · {0}', at) : tr('开始阅读'));
   const main = btn(resumeLabel(), 'book', () => read(b, at), 'primary');
   const jump = input(tr('跳到页码'), at, 'number');
   jump.min = 1;
   jump.max = b.pages;
+  const jumpTo = () => {
+    if (jump.value && jump.validity.valid) read(b, +jump.value);
+    else jump.reportValidity();
+  };
+  jump.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.isComposing) jumpTo();
+  };
   const nativeOpen = btn(
     tr('Asako 看图'),
     'native',
@@ -1940,66 +2621,17 @@ async function drawDetail(r, signal) {
     'outline',
     tr('用 Asako 看图器打开'),
   );
-  // 只改续读控件，不因后台翻页重建详情、重载预览或覆盖正在输入的跳页值。
-  page.addEventListener(
-    'native-page',
-    ({ detail: { key, n } }) => {
-      if (key !== keyOf(b) || n === at) return;
-      if (jump.value === String(at)) jump.value = n;
-      at = n;
-      main.title = resumeLabel();
-      main.setAttribute('aria-label', main.title);
-      main.replaceChildren(icon('book'), main.title);
-    },
-    { signal },
+  actions.replaceChildren(
+    main,
+    nativeOpen,
+    favoriteButton(b),
+    downloadButton(b),
+    btn('', 'more', () => moreActions(b), 'outline', tr('更多操作')),
   );
-  const header = h(
-    'div',
-    'synopsis',
-    h('div', 'eyebrow', text(names[b.site], category(b.category), lang(b.language), b.posted?.slice(0, 10))),
-    h('h1', '', titleOf(b)),
-    b.titleJpn && b.title !== b.titleJpn && h('p', 'subline', prefs.japanese ? b.title : b.titleJpn),
-    b.uploader && btn(b.uploader, 'user', () => search('uploader:"' + b.uploader + '"', true), 'link'),
-    h(
-      'div',
-      'metrics',
-      info(tr('页数'), b.pages),
-      b.size && info(tr('文件大小'), b.size),
-      b.rating > 0 &&
-        info(tr('评分'), text(b.rating.toFixed(2), b.ratingCount && tr('{0} 人', b.ratingCount))),
-      b.favoriteCount != null && info(tr('收藏人数'), b.favoriteCount),
-    ),
-    buttons(
-      main,
-      nativeOpen,
-      favoriteButton(b),
-      downloadButton(b),
-      btn('', 'more', () => moreActions(b), 'outline', tr('更多操作')),
-    ),
-    rec.job && jobLine(b),
-  );
-  if (r.nativeNext)
-    header.append(
-      btn(
-        tr('在 Asako 打开下一组 · {0}', r.nativeNext),
-        'next',
-        () => native(new Book(b), r.nativeNext),
-        'link',
-      ),
-    );
-  const tabs = h('div', 'tabs'),
-    content = h('div', 'tab-body');
-  const jumpTo = () => {
-    if (jump.value && jump.validity.valid) read(b, +jump.value);
-    else jump.reportValidity();
-  };
-  jump.onkeydown = (e) => {
-    if (e.key === 'Enter') jumpTo();
-  };
-  const items = h(
-    'div',
-    'details',
-    h('div', 'summary', art, header),
+  if (rec.job) header.append(jobLine(b));
+  const next = btn(' ', 'next', () => native(new Book(b), r.nativeNext), 'link');
+  header.append(next);
+  tabs.before(
     buttons(
       btn(tr('复制链接'), 'link', () => copy(galleryURL(b.site, b)), 'link'),
       r.offline &&
@@ -2018,7 +2650,7 @@ async function drawDetail(r, signal) {
     ),
   );
   if (b.updates?.length)
-    items.append(
+    tabs.before(
       h(
         'div',
         'updates',
@@ -2026,68 +2658,78 @@ async function drawDetail(r, signal) {
         ...b.updates.map((u) => btn(u.title || tr('查看新版'), 'next', () => details(u), 'link')),
       ),
     );
-  if (b.parent) items.append(btn(tr('查看上一版'), 'history', () => details(b.parent), 'link'));
+  if (b.parent) tabs.before(btn(tr('查看上一版'), 'history', () => details(b.parent), 'link'));
   if (b.tags?.length)
-    items.append(h('div', 'tags', ...b.tags.map((tag) => btn(tag, null, () => tagActions(b, tag), 'chip'))));
-  const sections = r.offline ? ['页面预览', '书签'] : ['页面预览', '书签', '评论', '磁力'];
-  let sectionScope;
-  const show = async (section) => {
-    r.section = section;
-    tabs.replaceChildren(
-      ...sections.map((s) =>
-        btn(
-          text(
-            tr(s),
-            (s === '评论' && b.comments?.length) ||
-              (s === '书签' && rec.marks?.length) ||
-              (s === '磁力' && b.torrentCount) ||
-              '',
-          ),
-          null,
-          () => show(s),
-          s === section ? 'current' : '',
-        ),
-      ),
-    );
+    tabs.before(h('div', 'tags', ...b.tags.map((tag) => btn(tag, null, () => tagActions(b, tag), 'chip'))));
+
+  const marks = buttons();
+  function reflect(saved) {
+    if (jump.value === String(at)) jump.value = saved.page || 1;
+    at = saved.page || 1;
+    labelButton(main, resumeLabel());
+    readingProgress(art, b, saved.page);
+    next.hidden = !r.nativeNext;
+    if (r.nativeNext) labelButton(next, tr('在 Asako 打开下一组 · {0}', r.nativeNext));
+    sections.forEach((name, i) => {
+      const count = { 评论: b.comments?.length, 书签: saved.marks?.length, 磁力: b.torrentCount }[name];
+      labelButton(buttonsByTab[i], text(tr(name), count || ''));
+    });
+    activate((i) => sections[i] === r.section);
+    if (r.section === '书签') {
+      patchMarks(marks, b, saved.marks || [], 'outline');
+      if (!marks.childElementCount)
+        content.replaceChildren(empty('mark', tr('暂无书签'), tr('阅读时按 B，或点击工具栏上的书签图标。')));
+      else if (!marks.isConnected) content.replaceChildren(marks);
+    }
+  }
+  page.addEventListener(
+    'book-change',
+    ({ detail }) => {
+      if (detail.key === keyOf(b)) reflect(record(b));
+    },
+    { signal },
+  );
+  // 取消保证旧请求不再占槽，代号保证即使底层不可取消，A→B→A 的第一个 A
+  // 也无法命中新分区。标签切换还要回收旧预览的 URL，而不是等离开详情页。
+  let sectionScope,
+    tabEpoch = 0;
+  render = async () => {
+    const epoch = ++tabEpoch;
     sectionScope?.abort();
     sectionScope = new AbortController();
+    const active = AbortSignal.any([signal, sectionScope.signal]);
+    images.forget(content);
     content.replaceChildren();
-    if (section === '页面预览') renderPreview(r, b, content, AbortSignal.any([signal, sectionScope.signal]));
-    if (section === '书签') {
-      if (!rec.marks?.length)
-        content.append(empty('mark', tr('暂无书签'), tr('阅读时按 B，或点击工具栏上的书签图标。')));
-      else
-        content.append(
-          buttons(...rec.marks.map((p) => btn(tr('第 {0} 页', p), 'mark', () => read(b, p), 'outline'))),
-        );
-    }
-    if (section === '评论') renderComments(b, content);
-    if (section === '磁力') {
-      content.append(spin());
-      try {
-        const files = await service.torrents(b, signal);
-        if (signal.aborted || r.section !== section) return;
+    if (r.section === '页面预览') return renderPreview(r, b, content, active);
+    if (r.section === '书签') return reflect(record(b));
+    if (r.section === '评论') return renderComments(b, content);
+    content.append(spin());
+    try {
+      const files = await api(b.site).torrents(b, active);
+      if (active.aborted || epoch !== tabEpoch) return;
+      content.replaceChildren(
+        ...(files.length
+          ? files.map((f) =>
+              h(
+                'div',
+                'entry',
+                h('strong', '', f.title),
+                btn(tr('复制磁力'), 'link', () => copy(f.magnet), 'outline'),
+              ),
+            )
+          : [empty('link', tr('暂无磁力链接'))]),
+      );
+    } catch (e) {
+      if (!active.aborted && epoch === tabEpoch)
         content.replaceChildren(
-          ...(files.length
-            ? files.map((f) =>
-                h(
-                  'div',
-                  'entry',
-                  h('strong', '', f.title),
-                  btn(tr('复制磁力'), 'link', () => copy(f.magnet), 'outline'),
-                ),
-              )
-            : [empty('link', tr('暂无磁力链接'))]),
+          empty('alert', tr('暂时无法载入'), errorText(e), btn(tr('重试'), 'refresh', render, 'outline')),
         );
-      } catch (e) {
-        if (!signal.aborted && r.section === section) content.replaceChildren(failure(e));
-      }
     }
   };
-  items.append(tabs, content);
-  page.replaceChildren(items);
-  show(sections.includes(r.section) ? r.section : sections[0]);
+  reflect(rec);
+  render();
   page.scrollTop = r.scroll || 0;
+  syncScroll();
 }
 function renderPreview(r, b, content, signal) {
   const body = h('div', 'previews');
@@ -2138,9 +2780,9 @@ function renderPreview(r, b, content, signal) {
     content,
     signal,
     () => b.previewGroups < b.previewPages && pages.size < b.pages,
-    async () => {
-      const detail = await api(b.site).detail(b, b.previewGroups, signal);
-      signal.throwIfAborted();
+    async (active) => {
+      const detail = await api(b.site).detail(b, b.previewGroups, active);
+      active.throwIfAborted();
       const fresh = detail.previews.filter((x) => !pages.has(x.page));
       if (!fresh.length) throw Error(tr('站点未返回新的预览，请重试。'));
       b.previews.push(...fresh);
@@ -2288,11 +2930,12 @@ function moreActions(b) {
           tr('提交评分'),
           'star',
           (e) =>
-            attempt(async () => {
+            attempt(async (owner) => {
               const value = await service.rate(b, (+stars.value.slice(1) + 1) / 2);
+              if (owner.aborted) return;
               Object.assign(b, value);
               dismiss();
-              draw();
+              if (here.data === b) $('.metrics')?.replaceChildren(...heroMetrics(b));
               toast(tr('评分已提交'));
             }, e.currentTarget),
           'primary',
@@ -2318,8 +2961,9 @@ function moreActions(b) {
         tr('访问统计'),
         'rank',
         (e) =>
-          attempt(async () => {
+          attempt(async (owner) => {
             const data = await service.stats(b);
+            if (owner.aborted) return;
             modal(tr('访问统计'), h('p', '', tr('总访问量：{0}', data.visits.toLocaleString(htmlLocale()))));
           }, e.currentTarget),
         'option',
@@ -2372,8 +3016,9 @@ function tagActions(b, tag) {
       (e) => {
         const button = e.currentTarget;
         requireLogin(() =>
-          attempt(async () => {
+          attempt(async (owner) => {
             await fn();
+            if (owner.aborted) return;
             dismiss();
             toast(tr('已提交'));
           }, button),
@@ -2424,7 +3069,7 @@ async function renderTags(r, body, signal) {
     attempt(async () => {
       if (!field.value.trim()) throw Error(tr('请先填写标签'));
       await service.addTag(field.value.trim(), hidden);
-      refresh();
+      if (!signal.aborted) refresh();
     }, e.currentTarget);
   body.replaceChildren(
     buttons(
@@ -2449,7 +3094,7 @@ async function renderTags(r, body, signal) {
           () =>
             confirm(tr('移除该标签？'), t.tag, tr('移除'), async () => {
               await service.removeTag(t.id);
-              refresh();
+              if (!signal.aborted) refresh();
             }),
           '',
           tr('移除'),
@@ -2471,8 +3116,9 @@ function renderComments(b, content) {
           tr('发布'),
           null,
           (e) =>
-            attempt(async () => {
+            attempt(async (owner) => {
               await service.comment(b, edit.value);
+              if (owner.aborted) return;
               dismiss();
               refresh();
               toast(tr('已发布'));
@@ -2703,6 +3349,7 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
           setSession(result, raw);
           dismiss();
           navigation();
+          toolbar();
           refresh();
           toast(cookieMode ? tr('已载入临时 Cookie，请在账号中检查配额。') : tr('已登录'));
         } catch (e) {
@@ -2790,35 +3437,42 @@ function clearHistory(includeSearch = false) {
 }
 // 改语言不重载 WebView，避免打断下载、临时登录与路由栈。输入框还未提交的字词
 // 也要保留；正在阅读或编辑的其它窗口在退出当前操作后更新。
-function redrawPreferences() {
-  const query = $('#query')?.value;
-  toolbar();
-  if (query != null) $('#query').value = query;
-  draw();
-}
 function refreshLanguage() {
   if (!here || stopReading) return;
   here.scroll = page.scrollTop;
   localize();
   closeSuggestions();
-  navigation();
-  redrawPreferences();
+  navigation(true);
+  toolbar();
+  if (listing) {
+    labelButton(listing.cats.firstChild, tr('全部'));
+    categories.forEach(([, en, label], i) => labelButton(listing.cats.children[i + 1], label, en));
+  }
+  draw();
 }
 function requestLanguageUpdate() {
   if (stopReading || $('#dialog').open) languagePending = true;
   else refreshLanguage();
 }
 $('#dialog').addEventListener('close', () => {
-  if (languagePending && !stopReading) refreshLanguage();
+  if (languagePending && !stopReading && !$('#dialog').open) refreshLanguage();
 });
 window.addEventListener('languagechange', () => {
   if (!prefs.uiLanguage || prefs.uiLanguage === 'auto') requestLanguageUpdate();
 });
-function settings(relabel = false) {
+// 控件仍即时持久化。仅在弹窗结束时合并副作用，改回初始值不产生工作；
+// 切语言重标设置面板也沿用这次会话，不叠加多个 close 处理器。
+function settings(relabel = false, changes = { before: { ...prefs }, dirty: new Set() }) {
   const openedAt = here;
+  const { dirty, before } = changes;
+  const change = (key, value) => {
+    configure({ [key]: value });
+    if (before[key] === value) dirty.delete(key);
+    else dirty.add(key);
+  };
   const opt = (key, values) =>
-    select(values, prefs[key], (v) => configure({ [key]: typeof prefs[key] === 'number' ? Number(v) : v }));
-  const flag = (key, t) => check(t, prefs[key], (v) => configure({ [key]: v }));
+    select(values, prefs[key], (v) => change(key, typeof prefs[key] === 'number' ? Number(v) : v));
+  const flag = (key, t) => check(t, prefs[key], (v) => change(key, v));
   const usage = h('span', '', tr('正在统计…'));
   const pagesUsed = h('span', '', tr('正在统计…'));
   pageUsage()
@@ -2854,7 +3508,7 @@ function settings(relabel = false) {
     (uiLanguage) => {
       configure({ uiLanguage });
       refreshLanguage();
-      settings(true);
+      settings(true, changes);
     },
   );
   language.id = 'ui-language';
@@ -2977,7 +3631,7 @@ function settings(relabel = false) {
     tr('设置'),
     content,
     [
-      h('small', 'muted', tr('ASV-Hentai 1.6.1 · 推荐 AsakoView 1.6.0+')),
+      h('small', 'muted', tr('ASV-Hentai 1.6.2 · 推荐 AsakoView 1.6.0+')),
       h('div', 'spacer'),
       btn(tr('完成'), 'tick', dismiss, 'primary'),
     ],
@@ -2990,10 +3644,17 @@ function settings(relabel = false) {
   $('#dialog').addEventListener(
     'close',
     () => {
-      trimCache();
-      // 设置中直接切站或退出时，路由已重建页面，无需取消新请求再加载一次。
+      if (dirty.has('cacheMB') || dirty.has('coverMB')) trimCache();
       if (here !== openedAt) return;
-      redrawPreferences();
+      if (dirty.has('size')) shell.style.setProperty('--card', prefs.size + 'px');
+      if (dirty.has('hidden')) {
+        images.syncPrivacy();
+        toolbar();
+      }
+      if (dirty.has('japanese')) {
+        here.scroll = page.scrollTop;
+        draw();
+      }
     },
     { once: true },
   );
@@ -3001,14 +3662,14 @@ function settings(relabel = false) {
 
 document.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.search')) closeSuggestions();
-  if (!e.target.closest('#rail, .hamburger')) shell.classList.remove('expanded');
+  if (!e.target.closest('#rail, .hamburger')) drawer(false);
 });
 document.addEventListener('keydown', (e) => {
-  if (!here || stopReading || $('#dialog').open || e.isComposing) return;
+  if (!here || stopReading || $('#dialog').open || e.isComposing || composing) return;
   if (e.key === 'Escape') {
     if ($('.download-menu:popover-open')) return;
     if (pop) closeSuggestions();
-    else if (shell.classList.contains('expanded')) shell.classList.remove('expanded');
+    else if (shell.classList.contains('expanded')) drawer(false);
     else previous();
     return;
   }
@@ -3031,7 +3692,7 @@ window.addEventListener('unhandledrejection', (e) => {
   if (e.reason?.name !== 'AbortError') toast(errorText(e.reason));
 });
 window.addEventListener('storage', async (e) => {
-  if (e.key === 'shiori.1.quick' && here) navigation();
+  if (e.key === 'shiori.1.quick' && here) patchShortcuts();
   // 同账号的其他标签页只接收变更通知。重新从各自的登录会话取数据，
   // 不经 localStorage 传递画廊、分组、备注或会员号，临时会话独立。
   if (e.key === 'shiori.1.favorite-change' && here && me.loggedIn && !isManual()) {
@@ -3040,6 +3701,7 @@ window.addEventListener('storage', async (e) => {
       if (r.book) r.book = summary(r.book);
       if (r.book || !local(r.feed)) delete r.data;
     }
+    if (stopReading && (here.book || !local(here.feed))) here.invalidated = true;
     if (!stopReading && (here.book || !local(here.feed))) {
       here.scroll = page.scrollTop;
       draw();
@@ -3058,6 +3720,7 @@ window.addEventListener('storage', async (e) => {
     prefs.history = saved.history !== false;
     if (changed) {
       for (const key of keys) prefs[key] = saved[key];
+      if (stopReading && !here.book) here.invalidated = true;
       if (!stopReading && !here.book) {
         here.scroll = page.scrollTop;
         draw();
@@ -3081,7 +3744,10 @@ window.addEventListener('storage', async (e) => {
   me = {};
   // 强制关书不经过阅读器的 close 回调。在新路由绘制前应用延迟的语言变更，
   // 避免重新绘制已退出账号的页面，也不必再等下一次弹窗关闭。
-  if (languagePending) localize();
+  if (languagePending) {
+    localize();
+    navigation(true);
+  }
   go(path('history'), true);
   await attempt(async () => {
     me = await invoke({ op: 'status' });

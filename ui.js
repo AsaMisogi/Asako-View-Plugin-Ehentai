@@ -126,17 +126,33 @@ let timer;
 export function toast(message) {
   const el = $('#notice');
   clearTimeout(timer);
-  el.textContent = message;
+  // 连续反馈沿用同一个 live region，不先隐藏再弹出；相同消息只续时。
+  if (el.textContent !== message) {
+    el.textContent = message;
+    if (el.classList.contains('show') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      el.getAnimations()
+        .filter((a) => a.id === 'notice-update')
+        .forEach((a) => a.cancel());
+      el.animate(
+        [
+          { opacity: 0.72, transform: 'translate(-50%, 3px)' },
+          { opacity: 1, transform: 'translate(-50%, 0)' },
+        ],
+        { id: 'notice-update', duration: 140, easing: 'ease-out' }
+      );
+    }
+  }
   el.classList.add('show');
   timer = setTimeout(() => el.classList.remove('show'), 3000);
 }
 export async function attempt(fn, b) {
   if (b?.disabled) return;
   if (b) b.disabled = true;
+  const owner = modalOwner();
   try {
-    return await fn();
+    return await fn(owner);
   } catch (e) {
-    if (e.name === 'AbortError') return;
+    if (owner.aborted || e.name === 'AbortError') return;
     if ($('#dialog').open) problem(errorText(e));
     else toast(errorText(e));
   } finally {
@@ -144,10 +160,19 @@ export async function attempt(fn, b) {
   }
 }
 const dlg = $('#dialog');
-let closeTask;
+// 每次开、换、关窗都换一枚令牌；「当前无弹窗」也有代号，防止迟到的异步操作
+// 在用户已经打开其它对话框后抢占焦点。沿用 AbortSignal 以便同时取消可撤销的读取。
+let closeTask = new AbortController();
+export const modalOwner = () => closeTask.signal;
+function nextOwner() {
+  const old = closeTask;
+  closeTask = new AbortController();
+  old.abort();
+}
 export const dismiss = () => {
-  closeTask?.abort();
-  if (dlg.open) dlg.close();
+  if (!dlg.open) return;
+  nextOwner();
+  dlg.close();
 };
 dlg.oncancel = (e) => {
   e.preventDefault();
@@ -161,8 +186,7 @@ export function problem(message) {
   if (el) el.textContent = message;
 }
 export function modal(title, content, buttons = [], wide = false) {
-  closeTask?.abort();
-  closeTask = new AbortController();
+  nextOwner();
   const name = h('h2', '', title);
   name.id = 'modal-title';
   const err = h('div', 'problem');
@@ -189,9 +213,9 @@ export function confirm(title, detail, button, action) {
       button,
       null,
       (e) =>
-        attempt(async () => {
+        attempt(async (owner) => {
           await action();
-          dismiss();
+          if (!owner.aborted) dismiss();
         }, e.currentTarget),
       'danger'
     ),

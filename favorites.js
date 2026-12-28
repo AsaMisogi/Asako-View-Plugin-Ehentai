@@ -84,6 +84,10 @@ function orderOf({ site, data }) {
   return { by: data.favoriteOrder || 'site', asc: false };
 }
 
+// 只有按本地发布日期排序时补全 posted 才会改变卡片位置；服务端顺序始终服从游标。
+export function usesPostedOrder(route) {
+  return route.data.favoriteOrder !== 'posted' && orderOf(route).by === 'posted';
+}
 function readTime(history) {
   return Number.isFinite(history.seen) && history.seen > 0 ? history.seen : null;
 }
@@ -191,9 +195,16 @@ async function loadMore(r, draw) {
   const status = h('p', 'muted', t('正在载入相邻的收藏页…'));
   status.setAttribute('aria-live', 'polite');
   const signal = modal(t('合并多页排序'), status, [btn(t('取消'), null, dismiss)]);
-  const data = await mergeFavorites(r, api(r.site), signal, ({ pagesLoaded, items }) => {
-    status.textContent = t('已载入 {0} 页，共 {1} 项。', pagesLoaded, items.length);
-  });
+  // 合并动作新开了进度窗，错误只归这个窗口；关闭/换窗后由信号静默丢弃。
+  let data;
+  try {
+    data = await mergeFavorites(r, api(r.site), signal, ({ pagesLoaded, items }) => {
+      status.textContent = t('已载入 {0} 页，共 {1} 项。', pagesLoaded, items.length);
+    });
+  } catch (error) {
+    if (!signal.aborted) status.textContent = errorText(error);
+    return;
+  }
   if (signal.aborted) return;
   dismiss();
   r.data = data;
@@ -229,14 +240,23 @@ export async function applyFavoriteOrder(route, by, service, signal, stack, asc 
   return data;
 }
 
-export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
-  const { data } = r;
+// 文件夹可在远端回包前操作。名称稍后写回原 option，不替换焦点或用户已经选好的值。
+export function favoriteFolder(r, go) {
   const options = { '': t('全部收藏夹') };
-  for (let i = 0; i < 10; i++) options['f' + i] = data.favNames[i] || t('收藏夹 {0}', i);
+  for (let i = 0; i < 10; i++) options['f' + i] = r.data?.favNames?.[i] || t('收藏夹 {0}', i);
   const folder = select(options, r.favcat != null ? 'f' + r.favcat : '', (v) =>
     go({ feed: 'favorites', site: r.site, query: r.query, favcat: v ? v.slice(1) : null }),
   );
   folder.setAttribute('aria-label', t('云端收藏夹'));
+  return folder;
+}
+export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
+  const { data } = r;
+  const folder = tools.querySelector('select') || favoriteFolder(r, go);
+  for (let i = 0; i < 10; i++) {
+    const label = data.favNames?.[i];
+    if (label) folder.options[i + 1].text = label;
+  }
   tools.classList.add('favorite-tools');
   let { by, asc } = orderOf(r);
   const modes = data.favoriteOrder ? names : { site: '站点顺序', ...names };
@@ -306,23 +326,22 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
     buttons.set(key, choice);
     sort.append(choice);
   }
-  tools.prepend(folder, sort, scope);
+  if (!folder.parentNode) tools.prepend(folder);
+  folder.after(sort, scope);
   function reflect() {
     for (const [key, choice] of buttons) {
       choice.classList.toggle('active', key === by);
       choice.setAttribute('aria-pressed', String(key === by));
     }
-    const focused = direction && direction === document.activeElement;
-    direction?.remove();
-    if (by !== 'site') {
-      direction = btn(
-        asc ? t('升序') : t('降序'),
-        'arrow',
-        () => change(by, !asc),
-        'outline ' + (asc ? 'asc' : 'desc'),
-      );
-      scope.before(direction);
-      if (focused) direction.focus({ preventScroll: true });
+    // 补页或后台核对时保留排序方向按钮的键盘焦点。
+    if (by === 'site') direction?.remove();
+    else {
+      const label = asc ? t('升序') : t('降序');
+      direction ??= btn(label, 'arrow', () => change(by, !asc));
+      direction.className = 'btn outline ' + (asc ? 'asc' : 'desc');
+      direction.lastChild.data = direction.title = label;
+      direction.setAttribute('aria-label', label);
+      if (!direction.parentNode) scope.before(direction);
     }
     tools.classList.toggle('show-dates', by === 'seen' || by === 'posted');
     scope.replaceChildren();

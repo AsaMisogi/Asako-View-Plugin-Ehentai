@@ -887,3 +887,308 @@ test('从 v2 保留旧封面、取消 4096 张限制；重开后按正文索引�
   });
   assert.deepEqual(result, [240, 240, ['chunk']]);
 });
+
+test('实验 A：五路慢封面不释放，预读原地提级和共享目录提级立即占用保留槽', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { Book, api, invoke, wake } = await import('/library.js');
+    const hold = Promise.withResolvers();
+    window.reply = (m) => {
+      if (m.op === 'thumb') return hold.promise;
+      if (m.op === 'chunk') return sample;
+      if (m.url.includes('/g/'))
+        return '<h1 id="gn">春</h1><p class="gpc">Showing 1 of 3 images</p><div id="gdt"><a href="/s/abcdef0123/123-1"></a></div>';
+      return '<table class="itg"><tr><td><a href="/g/123/abcdef1234/">春</a></td></tr></table>';
+    };
+    const covers = Array.from({ length: 5 }, () => invoke({ op: 'thumb' }, { priority: 4 }));
+    let rank = 3;
+    const book = new Book(item);
+    const page = book.load(1, { prefetch: true, priority: () => rank });
+    const background = book.resolve(1, undefined, 4);
+    const list = api('eh', 4).list();
+    await new Promise((ok) => setTimeout(ok, 0));
+    const before = calls.map((m) => m.op);
+    rank = 0;
+    wake();
+    const instant = calls.at(-1).op;
+    const detail = api('eh').detail(item, 0, undefined, 0);
+    const foreground = api('eh').list({}, undefined, 1);
+    await new Promise((ok) => setTimeout(ok, 0));
+    const promoted = calls.slice(5).map((m) => m.op);
+    hold.resolve();
+    await Promise.all([...covers, page, list, background, detail, foreground]);
+    return [before, instant, promoted, calls.length];
+  });
+  assert.deepEqual(result, [Array(5).fill('thumb'), 'chunk', ['chunk', 'text', 'text'], 8]);
+});
+
+test('实验 B：busy 等待先释放普通槽和唯一二进制槽，取消立即清定时器，登录不重发', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { invoke } = await import('/library.js');
+    const hold = Promise.withResolvers(),
+      asleep = Promise.withResolvers();
+    const blocks = [],
+      timers = new Map(),
+      reads = [];
+    // 不让重试闹钟自己到时：只有真正归还了槽，后来的任务才可能进入宿主。
+    const clock = window.setTimeout;
+    window.setTimeout = (fn, ms) => {
+      timers.set(ms, fn);
+      if (ms === 150) asleep.resolve();
+      return ms;
+    };
+    window.clearTimeout = (ms) => timers.delete(ms);
+    window.reply = (m) => {
+      if (m.op === 'hold') return hold.promise;
+      throw Error('busy');
+    };
+    asako.readAsset = async (id) => {
+      reads.push(id);
+      if (id === 1) throw Error('busy');
+      return 2;
+    };
+    for (let i = 0; i < 6; ++i) blocks.push(invoke({ op: 'hold' }));
+    const ctl = new AbortController();
+    let cancelled;
+    const first = invoke({ op: 'readAsset', id: 1 }, { signal: ctl.signal }).catch(
+      (e) => (cancelled = e.name)
+    );
+    const second = invoke({ op: 'readAsset', id: 2 });
+    await asleep.promise;
+    const immediate = [...reads];
+    ctl.abort();
+    await new Promise((ok) => clock(ok, 0));
+    const aborted = [cancelled, timers.size];
+    hold.resolve();
+    for (const fn of timers.values()) fn();
+    await Promise.all([...blocks, first, second]);
+    const delays = [];
+    window.setTimeout = (fn, ms) => {
+      delays.push(ms);
+      queueMicrotask(fn);
+    };
+    for (const op of ['login', 'web_login', 'status']) await invoke({ op }).catch((e) => e.message);
+    return [immediate, aborted, delays, calls.slice(6).map((m) => m.op)];
+  });
+  assert.deepEqual(result, [
+    [1, 2],
+    ['AbortError', 0],
+    [150, 300, 450, 600],
+    ['login', 'web_login', ...Array(5).fill('status')],
+  ]);
+});
+
+test('远距 stage 只写盘，目录排队期间 load 立即接管，离线扫描缺页也不联网', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { Book, invoke, patchBook, pageUsage } = await import('/library.js');
+    const gate = Promise.withResolvers(),
+      downloading = Promise.withResolvers();
+    const book = new Book(item);
+    // 以真实的目录调用作为排队屏障，不靠固定睡眠猜测 IDB 是否完成。
+    const queued = Promise.withResolvers();
+    const detail = book.service.detail.bind(book.service);
+    book.service.detail = (...args) => {
+      const result = detail(...args);
+      queued.resolve();
+      return result;
+    };
+    window.reply = async (m, { onProgress }) => {
+      if (m.op === 'thumb') return gate.promise;
+      if (m.op === 'text')
+        return (
+          '<h1 id="gn">春</h1><p class="gpc">Showing 3 of 3 images</p><div id="gdt">' +
+          [1, 2, 3].map((n) => '<a href="/s/abcdef0123/123-' + n + '"></a>').join('') +
+          '</div>'
+        );
+      if (m.op === 'scan') return [1, 2];
+      if (m.op === 'download') {
+        onProgress({ received: 6, total: 12 });
+        if (m.page === 1) await downloading.promise;
+        return { size: 12 };
+      }
+      if (m.op === 'chunk') return sample;
+      throw Error('意外操作 ' + m.op);
+    };
+    const slow = Array.from({ length: 5 }, () => invoke({ op: 'thumb' }, { priority: 4 }));
+    const events = [];
+    const staged = book.stage(1);
+    await queued.promise;
+    const before = calls.length;
+    const current = new Book(item).load(1, { onProgress: (p) => events.push(p.received) });
+    await new Promise((ok) => setTimeout(ok, 0));
+    const during = calls.slice(5).map((m) => m.op);
+    gate.resolve();
+    downloading.resolve();
+    await Promise.all([...slow, current, staged]);
+    const read = calls.slice(5).map((m) => m.op);
+    const ready = [await book.stage(1), await book.stage(2), await book.stage(2)];
+    const usage = await pageUsage();
+    patchBook(item, { job: { original: false, done: 3, storage: 'external' } });
+    const offline = await Promise.all([book.stage(2), book.stage(3)]);
+    return [before, during, read, events, ready, usage, offline, calls.slice(8).map((m) => m.op)];
+  });
+  assert.deepEqual(result, [
+    5,
+    ['text', 'download'],
+    ['text', 'download', 'chunk'],
+    [6],
+    [true, true, true],
+    { count: 2, bytes: 24 },
+    [true, false],
+    ['download', 'scan', 'scan'],
+  ]);
+});
+
+test('显式 retry 不加入旧 local，旧图晚到不能覆盖换线后的热页和大小', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { Book, pageUsage } = await import('/library.js');
+    const old = Promise.withResolvers(),
+      began = Promise.withResolvers();
+    let reads = 0;
+    const book = new Book(item);
+    window.reply = (m) => {
+      if (m.op === 'chunk' && !reads++) {
+        began.resolve();
+        return old.promise;
+      }
+      return sample;
+    };
+    const first = book.load(1);
+    await began.promise;
+    // 换线使用另一 Book，与旧任务共享相同的缓存键。
+    const next = new Book({ ...item, previews: [{ page: 1, url: '1' }] }).load(1, { retry: true });
+    const now = await Promise.race([
+      next.then((b) => b.text()),
+      new Promise((ok) => setTimeout(() => ok('被旧读阻塞'), 500)),
+    ]);
+    old.resolve({ base64: btoa('bad'), size: 3 });
+    await first;
+    return [now, await (await book.load(1)).text(), await pageUsage(), calls.map((m) => m.op)];
+  });
+  assert.deepEqual(result, [
+    'GIF89a012345',
+    'GIF89a012345',
+    { count: 1, bytes: 12 },
+    ['chunk', 'download', 'chunk'],
+  ]);
+});
+
+test('跨窗保存仅合并磁盘最新偏好，另一窗口的站点不回灌', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const a = await import('/library.js');
+    const b = await import('/library.js?other');
+    b.configure({ site: 'ex', size: 205, rtl: true });
+    a.configure({ gap: 12 });
+    const saved = a.get('prefs');
+    return [a.prefs.site, a.prefs.size, b.prefs.site, saved.site, saved.gap, saved.size, saved.rtl];
+  });
+  assert.deepEqual(result, ['eh', 174, 'ex', 'ex', 12, 205, true]);
+});
+
+test('封面热命中合并为一次写事务，坏拼图失效扣减总量、清除各格且不影响相似 URL', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { thumb, previewBlob, invalidateCover, coverUsage } = await import('/library.js');
+    const url = base + 'sprite',
+      other = url + '2';
+    const cell = { thumb: url, offset: -4, width: 4, height: 4 };
+    window.reply = () => sprite();
+    const first = await previewBlob(cell);
+    const kept = await previewBlob({ ...cell, thumb: other });
+    const before = await coverUsage();
+    let writes = 0;
+    const start = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) {
+      if (args[1] === 'readwrite') ++writes;
+      return start.apply(this, args);
+    };
+    for (let i = 0; i < 20; ++i) await thumb(i % 2 ? url : other);
+    const immediate = writes;
+    await new Promise((ok) => setTimeout(ok, 460));
+    const later = writes;
+    await thumb(url);
+    await invalidateCover(url);
+    await invalidateCover(url);
+    const after = await coverUsage();
+    const fresh = await previewBlob(cell);
+    return [
+      immediate,
+      later,
+      before.count,
+      after.count,
+      after.bytes * 2 === before.bytes,
+      first !== fresh,
+      kept === (await previewBlob({ ...cell, thumb: other })),
+      calls.length,
+      await coverUsage().then((r) => r.count),
+    ];
+  });
+  assert.deepEqual(result, [0, 1, 2, 1, true, true, true, 3, 2]);
+});
+
+test('私有磁盘：stage 不走 readAsset，下载中途同栈交接后只登记、回读和释放一次', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    window.ready = Promise.resolve({ capabilities: { read_asset: true } });
+    let chunks = 0;
+    asako.readAsset = async () => {
+      ++chunks;
+      return new TextEncoder().encode(atob(sample.base64));
+    };
+    const { Book, pageUsage } = await import('/library.js');
+    const book = new Book({
+      ...item,
+      previews: [
+        { page: 1, url: '1' },
+        { page: 2, url: '2' },
+      ],
+    });
+    const started = Promise.withResolvers(),
+      gate = Promise.withResolvers();
+    window.reply = async (m, { signal, onProgress }) => {
+      if (m.op === 'download') {
+        onProgress({ received: 5, total: 12 });
+        if (m.page === 2) {
+          started.resolve();
+          await gate.promise;
+          signal.throwIfAborted();
+        }
+        return { size: 12 };
+      }
+      if (m.op === 'asset') return { id: m.page, size: 12, mime: sample.mime };
+      if (m.op !== 'release') throw Error('不应触发 ' + m.op);
+    };
+    await book.stage(1);
+    await book.stage(1);
+    const cold = [chunks, calls.map((m) => m.op)];
+    const ctl = new AbortController(),
+      progress = [];
+    const distant = book.stage(2, { signal: ctl.signal }).catch((e) => e.name);
+    await started.promise;
+    const near = book.load(2, { onProgress: (p) => progress.push(p.received) });
+    ctl.abort();
+    gate.resolve();
+    return [
+      cold,
+      await distant,
+      await (await near).text(),
+      progress,
+      chunks,
+      calls.slice(3).map((m) => m.op),
+      await pageUsage(),
+    ];
+  });
+  assert.deepEqual(result, [
+    [0, ['download', 'asset', 'release']],
+    'AbortError',
+    'GIF89a012345',
+    [5],
+    1,
+    ['download', 'asset', 'release'],
+    { count: 2, bytes: 24 },
+  ]);
+});
