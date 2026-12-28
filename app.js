@@ -2977,7 +2977,7 @@ function settings(relabel = false) {
     tr('设置'),
     content,
     [
-      h('small', 'muted', tr('ASV-Hentai 1.6.0 · 推荐 AsakoView 1.6.0+')),
+      h('small', 'muted', tr('ASV-Hentai 1.6.1 · 推荐 AsakoView 1.6.0+')),
       h('div', 'spacer'),
       btn(tr('完成'), 'tick', dismiss, 'primary'),
     ],

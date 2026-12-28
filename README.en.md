@@ -9,7 +9,7 @@ An E-Hentai and ExHentai reader for [Asako View](https://github.com/AsaMisogi/As
 ## Read your first gallery
 
 1. Install [Asako View](https://github.com/AsaMisogi/Asako-View) on Windows. We recommend version 1.6.0 or later. Press `Ctrl+,` and open **Plugins → Marketplace**.
-2. Look for **ASV-Hentai** by **AsaMisogi**. Install it, enable it under **Local plugins**, then click the **EH** icon in the sidebar.
+2. Look for **ASV-Hentai** by **朝禊ASOGI**. Install it, enable it under **Local plugins**, then click the **EH** icon in the sidebar.
 3. Pick a cover and click **Start reading**. Already have a gallery link? Paste it into the search box.
 
 **Can’t find it?** Discovery requires a public, indexed repository. For a public repository, paste `AsaMisogi/Asako-View-Plugin-Ehentai` into the Marketplace and click **Inspect**. If you have the ZIP, go to **Local plugins → Import plugin** and select it without extracting it. To update, close the old tab first and re-enable the plugin after importing. Your settings and downloads stay in place.

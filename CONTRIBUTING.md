@@ -29,7 +29,7 @@ python tests/host.py
 node --test tests/*.test.mjs
 python pack.py --check
 # 有上个版本的 ZIP 时，同时检查本地升级和切换到市场来源：
-python pack.py --check --upgrade-from ASV-Hentai-1.5.1.zip
+python pack.py --check --upgrade-from ASV-Hentai-1.6.0.zip
 ```
 
 测试在 `.work` 中编译宿主插件运行时和安装、路径、市场校验逻辑，使用临时目录和合成数据。覆盖安装、取消登录、保存与恢复会话、退出、目录直存、缓存迁移、原生图集和阅读交互。系统目录选择、资源管理器和在线响应由测试替身提供。真实网页登录与站点权限需另行手动验证。
