@@ -156,6 +156,8 @@ test('用户资料：拒绝串号，限定论坛凭据，名称按链接、资�
   assert.equal(calls(dir),'profile\nPOST\nprofile\n');
   assert.doesNotMatch(JSON.stringify(a),/fixtureOnly|igneous|ipb_|<script|<a |<b>/);
   for (const [html,name] of [[title+profile,'星河'],[title,'秋 & 冬'],
+    ['<SCRIPT type="text/javascript">var a="<a href=\'?showuser=314\'>fake</a>";</SCRIPT><div id="profilename"><div>朝禊</div></div>','朝禊'],
+    ['<title>白夜 - Viewing Profile - E-Hentai Forums</title>','白夜'],
     ['<a href="?showuser=314">'+'月'.repeat(130)+'</a>','月'.repeat(120)],
     ['<title>Just a moment…</title>',''],['<span id=profilename>fixtureOnly</span>','']]) {
     writeFileSync(join(root,'profile.html'), html);

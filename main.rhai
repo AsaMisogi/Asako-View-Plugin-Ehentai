@@ -149,17 +149,29 @@ fn login(m) {
     }
 }
 
-// 仅从论坛资料模板提取短文本。先取标签间的文字，再解码实体，避免把名称里的
-// 字面尖括号误当成标签；&amp; 最后还原，不做二次解码。
+// 仅从论坛资料模板提取短文本。忽略大小写混用的 script 块（老版 IP.Board 常见
+// <SCRIPT> 或脚本字面量，不能直接套用严格的 without_scripts），绝不向页面回传 HTML。
+// 先取标签间的文字再解码实体，避免把名称里的字面尖括号误当成标签；&amp; 最后还原。
 fn profile_name(html, member) {
     let nodes = html.split("<");
     let fallback = "";
     let title = "";
+    let in_script = false;
     for i in 1..nodes.len() {
         let part = nodes[i].split(">", 2);
         if part.len() != 2 { continue; }
         let tag = part[0].to_lower();
+        tag.replace('\n', ' '); tag.replace('\r', ' '); tag.replace('\t', ' ');
+        tag.trim();
         let element = tag.split(" ", 2)[0];
+        if in_script {
+            if element == "/script" { in_script = false; }
+            continue;
+        }
+        if element == "script" {
+            in_script = true;
+            continue;
+        }
         let link = false;
         if element == "a" {
             // 只匹配完整的查询参数，不能把会员 3140 当成 314。
@@ -172,7 +184,9 @@ fn profile_name(html, member) {
         for j in (i + 1)..nodes.len() {
             let inner = nodes[j].split(">", 2);
             if inner.len() != 2 { break; }
-            if inner[0].to_lower() == "/" + element { closed = true; break; }
+            let close_tag = inner[0].to_lower();
+            close_tag.trim();
+            if close_tag == "/" + element { closed = true; break; }
             name += inner[1];
         }
         if !closed { continue; }
@@ -184,25 +198,81 @@ fn profile_name(html, member) {
         if link { return name.sub_string(0, 120); }
         if element == "title" {
             // 验证页和登录页也有标题，不能把它们当成用户名。
-            let suffix = " - E-Hentai Forums";
-            if name.ends_with(suffix) {
-                title = name.sub_string(0, name.len() - suffix.len());
-                title.trim();
+            for suffix in [" - Viewing Profile - E-Hentai Forums", " - E-Hentai Forums"] {
+                if name.ends_with(suffix) {
+                    let cand = name.sub_string(0, name.len() - suffix.len());
+                    cand.trim();
+                    if cand != "" && !(cand.to_lower() in ["e-hentai forums", "log in", "viewing profile"]) {
+                        title = cand;
+                        break;
+                    }
+                }
             }
         } else { fallback = name; }
     }
     if fallback != "" { fallback.sub_string(0, 120) } else { title.sub_string(0, 120) }
 }
 
+// 仅在宿主保存的论坛会话存在 cf_clearance 时附带验证通行证，帮助通过论坛校验；
+// 绝不修改 forum 会话，也不向论坛发送 igneous 或其他站点偏好。
+fn forum_clearance(m) {
+    if m.cookie != () && m.cookie != "" { return ""; }
+    let raw = "";
+    try { raw = https_session_cookie("forum", forum()); } catch { return ""; }
+    for part in raw.split(";") {
+        let kv = part.split("=", 2);
+        let k = kv[0]; k.trim();
+        if kv.len() != 2 || k != "cf_clearance" { continue; }
+        let v = kv[1]; v.trim();
+        if allowed(v, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-./=+%~:", 4096) {
+            return v;
+        }
+    }
+    ""
+}
+
+fn forum_body(url, cookie, proxy) {
+    let target = url;
+    for hop in 0..3 {
+        let r = https_request(with_proxy(#{
+            url: target,
+            headers: #{ "User-Agent": "ASV-Hentai/1.6.4", Cookie: cookie }
+        }, proxy));
+        if r.status in [301, 302, 303, 307, 308] {
+            if !r.redirect_url.starts_with("https://forums.e-hentai.org/") {
+                throw "站点要求跳转，请在浏览器确认登录";
+            }
+            target = r.redirect_url;
+            continue;
+        }
+        check_status(r.status);
+        return r.body;
+    }
+    throw "站点跳转次数过多";
+}
+
 fn profile(m) {
     let c = account(m);
     if c.ipb_member_id == () { return #{ loggedIn: false, member: "", name: "" }; }
+    let cookie = "ipb_member_id=" + c.ipb_member_id + "; ipb_pass_hash=" + c.ipb_pass_hash;
+    let cf = forum_clearance(m);
+    if cf != "" { cookie += "; cf_clearance=" + cf; }
     // 只读、固定论坛地址，不自动挂载或更新宿主会话；Ex 和站点偏好不离开原站。
-    let html = page_body(with_proxy(#{
-        url: forum() + "?showuser=" + c.ipb_member_id,
-        headers: #{ Cookie: "ipb_member_id=" + c.ipb_member_id + "; ipb_pass_hash=" + c.ipb_pass_hash }
-    }, m.proxy));
-    let name = profile_name(without_scripts(html), c.ipb_member_id);
+    let name = "";
+    try {
+        let html = forum_body(forum() + "?showuser=" + c.ipb_member_id, cookie, m.proxy);
+        name = profile_name(html, c.ipb_member_id);
+    } catch {
+        // 论坛若被验证拦截，尝试从无验证的 E 站用户页回退读取。
+        try {
+            let net = #{ cookies: c, proxy: m.proxy };
+            let home_url = site(false) + "/home.php";
+            let html = page_body(request_options(home_url, "e-hentai.org", net));
+            name = profile_name(html, c.ipb_member_id);
+        } catch {
+            name = "";
+        }
+    }
     if name.contains(c.ipb_pass_hash) || name.contains("ipb_member_id=") || name.contains("igneous=") {
         name = "";
     }
@@ -244,7 +314,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.6.3" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.6.4" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)

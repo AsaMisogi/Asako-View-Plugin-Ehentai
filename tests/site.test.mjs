@@ -79,6 +79,11 @@ test('图片配额：无按钮、连续 strong、重置按钮变体、纯文字�
     assert.deepEqual(await quota('<p><strong>1,001</strong> / <strong>5,000</strong></p>' + marker),
       {used:1001,total:5000});
   assert.deepEqual(await quota('You are currently at 42 towards a limit of 5,000.'), {used:42,total:5000});
+  assert.deepEqual(
+    await site('<h2>Image Limits</h2><div class="homebox"><p>You are currently at <strong>0</strong> towards your account limit of <strong>5,000</strong>.</p></div>').quota(),
+    {used:0,total:5000},
+  );
+  await assert.rejects(site('<p>This page requires you to log on.</p>').quota(), /需要登录/);
   assert.equal(await quota('You are currently at 0 towards a limit of 0.'), null);
   assert.equal(await quota('<p><strong>3</strong><strong>6</strong></p>'), null);
 });

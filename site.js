@@ -89,7 +89,7 @@ function fragment(html) {
     throw new Error('请先登录，或更新已过期的会话');
   if (!root.querySelector('#gdt, .itg, #galpop, #usertags_outer, .homebox')) {
     const msg = text(root, '.d, .stuffbox, p, h1') || root.textContent.trim().slice(0, 800);
-    if (/\b(?:log(?:ged)? in|sign(?:ed)? in|must be registered)\b/i.test(msg))
+    if (/\b(?:log(?:ged)?\s+(?:in|on)|sign(?:ed)?\s+in|must be registered)\b/i.test(msg))
       throw new Error('此功能需要登录，请在账号设置中检查会话');
     if (
       /gallery (?:is |has been )?(?:unavailable|removed|deleted|not found)|gallery does not exist/i.test(msg)
@@ -596,22 +596,36 @@ export class Site {
   // 用户中心和默认标签组均位于 E 站，即使浏览的画廊来自 Ex。
   async quota(signal) {
     const root = await this.html(ORIGIN.eh + '/home.php', signal);
-    // 零用量时可能没有重置按钮；优先定位用量句，避免误读同栏的重置费用。
-    const limit = /towards\s+a\s+limit\s+of/i;
-    for (const box of all(root, '.homebox')) {
+    // 真实站点的 Image Limits 标题常位于 .homebox 之前，文案可能为
+    // "towards a limit of" 或 "towards your account limit of"，零用量时也可能无重置按钮。
+    const limit = /towards\s+(?:a|your(?:\s+\w+)*)\s+limit\s+of/i;
+    const phrase = /(?:at|used)\s+([\d,\s]+?)\s+towards\s+(?:a|your(?:\s+\w+)*)\s+limit\s+of\s+([\d,\s]+)/i;
+    const boxes = all(root, '.homebox');
+    for (const box of boxes) {
       const body = text(box);
-      if (!limit.test(body) && !/image\s+limits/i.test(body) &&
-          !box.querySelector('input[value="Reset Limit"], input[value="Reset Quota"], input[name="reset_imagelimit"]'))
+      const heading = text(box.previousElementSibling);
+      if (
+        !limit.test(body) &&
+        !/image\s+limits?/i.test(body) &&
+        !/image\s+limits?/i.test(heading) &&
+        !box.querySelector('input[value*="Reset" i], input[name*="reset" i]')
+      )
         continue;
       const paragraphs = all(box, 'p');
-      const usage = paragraphs.find((p) => limit.test(text(p))) ||
-        paragraphs.find((p) => p.querySelectorAll('strong').length >= 2) || box;
-      const values = all(usage, 'strong').slice(0, 2).map((el) => text(el));
-      const pair = values.length === 2 && values.every((v) => /^[\d,]+$/.test(v))
-        ? values
-        : body.match(/at\s+([\d,]+)\s+towards\s+a\s+limit\s+of\s+([\d,]+)/i)?.slice(1);
-      if (pair && count(pair[1]) > 0) return { used: count(pair[0]), total: count(pair[1]) };
+      const usage =
+        paragraphs.find((p) => limit.test(text(p))) ||
+        paragraphs.find((p) => p.querySelectorAll('strong, b').length >= 2) ||
+        box;
+      const usageText = text(usage);
+      const matched = usageText.match(phrase);
+      if (matched && count(matched[2]) > 0) return { used: count(matched[1]), total: count(matched[2]) };
+      const values = all(usage, 'strong, b').slice(0, 2).map((el) => text(el));
+      if (values.length === 2 && values.every((v) => /^[\d,\s]+$/.test(v)) && count(values[1]) > 0)
+        return { used: count(values[0]), total: count(values[1]) };
     }
+    // 兜底扫描整页文本，避免站点调整外层容器类名后漏判。
+    const fallback = text(root).match(phrase);
+    if (fallback && count(fallback[2]) > 0) return { used: count(fallback[1]), total: count(fallback[2]) };
     return null;
   }
 
