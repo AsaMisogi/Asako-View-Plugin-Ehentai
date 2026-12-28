@@ -22,7 +22,7 @@ async function mount(t) {
     const { host, pathname } = new URL(route.request().url());
     if (host !== 'asako.invalid') return route.abort();
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' });
-    if (pathname === '/library.js' || pathname === '/site.js')
+    if (['/library.js', '/site.js', '/i18n.js'].includes(pathname))
       return route.fulfill({ path: pathname.slice(1), contentType: 'text/javascript' });
     return route.abort();
   });
@@ -70,6 +70,26 @@ async function mount(t) {
   await tab.goto('https://asako.invalid/');
   return tab;
 }
+
+test('语言只影响缺省标题和本机选址，不改作品原名或站点请求', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { setLanguage } = await import('/i18n.js');
+    const { invoke, titleOf } = await import('/library.js');
+    const titles = [];
+    for (const language of ['en', 'ja', 'zh']) {
+      setLanguage(language);
+      titles.push([titleOf(item), titleOf({ ...item, title: '山と旅 {0}' })]);
+      for (const op of ['chooseBookDir', 'chooseDownloadDir', 'prepareBook']) await invoke({ op });
+      await invoke({ op: 'text', url: 'https://e-hentai.org/' });
+    }
+    return [titles, calls.map(m => m.language ?? null)];
+  });
+  assert.deepEqual(result, [
+    [['Gallery 123', '山と旅 {0}'], ['ギャラリー 123', '山と旅 {0}'], ['画廊 123', '山と旅 {0}']],
+    ['en', 'en', 'en', null, 'ja', 'ja', 'ja', null, 'zh', 'zh', 'zh', null],
+  ]);
+});
 
 test('封面：升级旧库、按字节和访问顺序淘汰，重开后命中；签名地址不落盘', async (t) => {
   const tab = await mount(t);

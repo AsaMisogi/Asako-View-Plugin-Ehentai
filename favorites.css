@@ -49,6 +49,10 @@
   .favorite-tools select {
     max-width: calc(100% - 100px);
   }
+  :lang(en) .favorite-tools select {
+    /* 英文的排序方向比中日文更宽，给箭头和文字留出完整点击区。 */
+    max-width: calc(100% - 138px);
+  }
   .favorite-sort {
     order: 1;
     width: 100%;

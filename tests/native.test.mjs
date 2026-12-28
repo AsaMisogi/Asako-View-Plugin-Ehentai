@@ -404,6 +404,27 @@ test('另存为只选择一次，不改默认目录，排队重启仍绑定该�
   assert.equal(b[2][0].data.path.startsWith(dest+'\\'),true);
 });
 
+test('脚本只允许三种文件夹提示，首次命名随语言切换，已有绑定不重命名', () => {
+  const {root} = selected('locales');
+  const script = join(root,'picker.rhai');
+  // 用脚本接收选择窗的实际参数，不启动交互窗口，也不接受来自页面的任意提示。
+  writeFileSync(script,readFileSync('main.rhai','utf8').replace('fn windows_folders(request) {',
+    'fn windows_folders(request) { if request.choose == true { throw request.prompt; }'));
+  const a = run('locales',[
+    {op:'chooseBookDir', prefix, language:'en'},
+    {op:'chooseDownloadDir', language:'ja'},
+    {op:'chooseDownloadDir', language:'unknown', prompt:'other'},
+    {...prepare, language:'ja'}, {...prepare, language:'en'},
+    {...prepare, language:'en', original:true},
+  ],script);
+  assert.match(a[0].error, /this gallery only/);
+  assert.match(a[1].error, /既定の保存先/);
+  assert.match(a[2].error, /默认下载文件夹/);
+  assert.match(a[3][0].data.path, /EH-123 標準\]$/);
+  assert.deepEqual(a[3], a[4]);
+  assert.match(a[5][0].data.path, /EH-123 Original\]$/);
+});
+
 test('选择和打开目录：仿真仅替换交互入口，忽略页面路径，取消保留配置，拒绝非目录和路径穿越', () => {
   const root = resolve(tmp,'pick');
   const custom = resolve(tmp,'目标文件夹');

@@ -1,5 +1,69 @@
 import { api, get, put, record, invalidateCatalog, supportsFavoriteSession } from './library.js';
 import { h, btn, select, modal, dismiss, attempt, errorText } from './ui.js';
+import { translator, htmlLocale } from './i18n.js';
+
+const t = translator({
+  收藏日期: ['Date added', '登録日'],
+  阅读日期: ['Last read', '閲覧日'],
+  发布日期: ['Date posted', '投稿日'],
+  站点顺序: ['Site order', 'サイト順'],
+  '阅读 {0}': ['Read {0}', '閲覧 {0}'],
+  暂无阅读记录: ['Not yet read', '未読'],
+  '发布 {0}': ['Posted {0}', '投稿 {0}'],
+  '站点返回了重复的翻页链接，请刷新收藏列表。': [
+    'The site returned a duplicate page link. Refresh Favorites.',
+    '同じページへのリンクが返されました。お気に入りを再読み込みしてください。',
+  ],
+  '站点排序已变化，请刷新收藏列表后重新合并。': [
+    'The site changed the sort order. Refresh Favorites before merging again.',
+    'サイトの並び順が変わりました。お気に入りを再読み込みしてから、もう一度まとめてください。',
+  ],
+  '站点返回了重复的收藏页，请刷新后重新合并。': [
+    'The site returned a duplicate page. Refresh Favorites before merging again.',
+    '同じページが返されました。お気に入りを再読み込みしてから、もう一度まとめてください。',
+  ],
+  '正在载入相邻的收藏页…': ['Loading more favorites…', 'お気に入りを追加で読み込み中…'],
+  合并多页排序: ['Sort across pages', '複数ページをまとめて並べ替え'],
+  取消: ['Cancel', 'キャンセル'],
+  '已载入 {0} 页，共 {1} 项。': ['Pages loaded: {0} · Total items: {1}', '{0} ページ読み込み済み・計 {1} 件'],
+  '网站暂未提供{0}顺序，已保留当前列表。': [
+    'The site did not sort by “{0}”. Your current list is unchanged.',
+    'サイトから「{0}」順の一覧を取得できませんでした。現在の一覧をそのまま表示します。',
+  ],
+  '站点没有切换顺序。请使用支持站点会话的新版 AsakoView 和网页登录。': [
+    'The site did not change the order. Update AsakoView to a version with site sessions and sign in through the web login window.',
+    'サイトの並び順が変わりませんでした。サイトセッションに対応した AsakoView に更新し、ウェブログインをお試しください。',
+  ],
+  全部收藏夹: ['All folders', 'すべてのフォルダー'],
+  '收藏夹 {0}': ['Folder {0}', 'フォルダー {0}'],
+  云端收藏夹: ['Favorites folder', 'お気に入りフォルダー'],
+  云端收藏排序: ['Sort favorites', 'お気に入りの並べ替え'],
+  '正在获取{0}顺序…': ['Sorting by “{0}”…', '「{0}」順で読み込み中…'],
+  重试: ['Retry', '再試行'],
+  '按站点的收藏时间重新分页，网站也可能记住该顺序': [
+    'Reload pages in the order you added favorites. The site may remember this setting.',
+    '登録日時順に読み込み直します。サイト側にも並び順が保存される場合があります。',
+  ],
+  升序: ['Ascending', '昇順'],
+  降序: ['Descending', '降順'],
+  '已合并全部 {0} 页': ['All pages merged ({0})', '全 {0} ページを結合済み'],
+  '仅对已合并的 {0} 页排序': ['Sorting only the {0} merged pages', '結合した {0} ページのみ並べ替え'],
+  仅对本页排序: ['Sorting this page only', 'このページのみ並べ替え'],
+  按站点顺序翻页: ['Pages follow the site order', 'サイトの表示順で読み込みます'],
+  本机无阅读记录的排在最后: [
+    'Galleries not read on this device appear last',
+    'この端末で未読の作品は最後に表示します',
+  ],
+  '本机暂无这些画廊的阅读记录，保留站点顺序': [
+    'No reading history on this device for these galleries. Showing the site order.',
+    'この端末には該当する閲覧履歴がないため、サイトの表示順を使います',
+  ],
+  '合并排序（最多再加载 {0} 页）': [
+    'Merge and sort (up to {0} more)',
+    'さらに最大 {0} ページをまとめて並べ替え',
+  ],
+  按发布日期重新分页: ['Reload by date posted', '投稿日順で再読み込み'],
+});
 
 const names = { favorited: '收藏日期', seen: '阅读日期', posted: '发布日期' };
 const batchSize = 5,
@@ -69,18 +133,28 @@ export function favoriteItems(route, loaded) {
   return rows.map(({ item }) => item);
 }
 
-const localTime = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
+// 面板切换语言后重新选择日期格式，但每种语言只需构造一次格式器。
+const dateFormats = new Map();
+function localTime(seen) {
+  const lang = htmlLocale();
+  if (!dateFormats.has(lang))
+    dateFormats.set(
+      lang,
+      new Intl.DateTimeFormat(lang, {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }),
+    );
+  return dateFormats.get(lang).format(seen);
+}
 export function favoriteDate(item, history) {
   if (get(preference(item.site), null)?.by === 'seen')
-    return readTime(history) ? '阅读 ' + localTime.format(history.seen) : '暂无阅读记录';
-  return item.posted ? '发布 ' + item.posted : '';
+    return readTime(history) ? t('阅读 {0}', localTime(history.seen)) : t('暂无阅读记录');
+  return item.posted ? t('发布 {0}', item.posted) : '';
 }
 
 // 按原始游标分批展开，不能对已排好序的画廊再取首尾 gid 推算下一页。
@@ -94,15 +168,15 @@ export async function mergeFavorites(route, service, signal, progress) {
     const side = merged.next ? 'next' : 'prev';
     const url = merged[side];
     if (!url) break;
-    if (visited.has(url)) throw new Error('站点返回了重复的翻页链接，请刷新收藏列表。');
+    if (visited.has(url)) throw new Error(t('站点返回了重复的翻页链接，请刷新收藏列表。'));
     visited.add(url);
     signal.throwIfAborted();
     const page = await service.list({ feed: 'favorites', url }, signal);
     signal.throwIfAborted();
     if (page.favoriteOrder !== data.favoriteOrder)
-      throw new Error('站点排序已变化，请刷新收藏列表后重新合并。');
+      throw new Error(t('站点排序已变化，请刷新收藏列表后重新合并。'));
     const fresh = page.items.filter((item) => !ids.has(item.gid));
-    if (!fresh.length && page.items.length) throw new Error('站点返回了重复的收藏页，请刷新后重新合并。');
+    if (!fresh.length && page.items.length) throw new Error(t('站点返回了重复的收藏页，请刷新后重新合并。'));
     for (const item of fresh) ids.add(item.gid);
     if (side === 'next') merged.items.push(...fresh);
     else merged.items.unshift(...fresh);
@@ -114,11 +188,11 @@ export async function mergeFavorites(route, service, signal, progress) {
 }
 
 async function loadMore(r, draw) {
-  const status = h('p', 'muted', '正在载入相邻的收藏页…');
+  const status = h('p', 'muted', t('正在载入相邻的收藏页…'));
   status.setAttribute('aria-live', 'polite');
-  const signal = modal('合并多页排序', status, [btn('取消', null, dismiss)]);
+  const signal = modal(t('合并多页排序'), status, [btn(t('取消'), null, dismiss)]);
   const data = await mergeFavorites(r, api(r.site), signal, ({ pagesLoaded, items }) => {
-    status.textContent = '已载入 ' + pagesLoaded + ' 页，共 ' + items.length + ' 项。';
+    status.textContent = t('已载入 {0} 页，共 {1} 项。', pagesLoaded, items.length);
   });
   if (signal.aborted) return;
   dismiss();
@@ -147,8 +221,8 @@ export async function applyFavoriteOrder(route, by, service, signal, stack, asc 
   signal.throwIfAborted();
   if (data.favoriteOrder !== by) {
     const reason = supportsFavoriteSession()
-      ? '网站暂未提供' + names[by] + '顺序，已保留当前列表。'
-      : '站点没有切换顺序。请使用支持站点会话的新版 AsakoView 和网页登录。';
+      ? t('网站暂未提供{0}顺序，已保留当前列表。', t(names[by]))
+      : t('站点没有切换顺序。请使用支持站点会话的新版 AsakoView 和网页登录。');
     throw new Error(reason);
   }
   put(preference(route.site), { by, asc });
@@ -157,18 +231,18 @@ export async function applyFavoriteOrder(route, by, service, signal, stack, asc 
 
 export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
   const { data } = r;
-  const options = { '': '全部收藏夹' };
-  for (let i = 0; i < 10; i++) options['f' + i] = data.favNames[i] || '收藏夹 ' + i;
+  const options = { '': t('全部收藏夹') };
+  for (let i = 0; i < 10; i++) options['f' + i] = data.favNames[i] || t('收藏夹 {0}', i);
   const folder = select(options, r.favcat != null ? 'f' + r.favcat : '', (v) =>
     go({ feed: 'favorites', site: r.site, query: r.query, favcat: v ? v.slice(1) : null }),
   );
-  folder.setAttribute('aria-label', '云端收藏夹');
+  folder.setAttribute('aria-label', t('云端收藏夹'));
   tools.classList.add('favorite-tools');
   let { by, asc } = orderOf(r);
   const modes = data.favoriteOrder ? names : { site: '站点顺序', ...names };
   const sort = h('div', 'favorite-sort');
   sort.setAttribute('role', 'group');
-  sort.setAttribute('aria-label', '云端收藏排序');
+  sort.setAttribute('aria-label', t('云端收藏排序'));
   const scope = h('div', 'favorite-scope muted');
   scope.setAttribute('aria-live', 'polite');
   const buttons = new Map();
@@ -190,9 +264,9 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
     pending = { key, controller };
     buttons.get(key).setAttribute('aria-busy', 'true');
     scope.replaceChildren(
-      h('span', '', '正在获取' + names[key] + '顺序…'),
+      h('span', '', t('正在获取{0}顺序…', t(names[key]))),
       btn(
-        '取消',
+        t('取消'),
         null,
         () => {
           cancel();
@@ -209,7 +283,7 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
       cancel();
       scope.replaceChildren(
         h('span', '', errorText(e)),
-        btn('重试', 'refresh', () => requestOrder(key), 'link'),
+        btn(t('重试'), 'refresh', () => requestOrder(key), 'link'),
       );
     }
   }
@@ -226,9 +300,9 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
     reflect();
   }
   for (const [key, title] of Object.entries(modes)) {
-    const choice = btn(title, null, () => change(key, key !== 'site' && asc));
+    const choice = btn(t(title), null, () => change(key, key !== 'site' && asc));
     if (key === 'favorited' && key !== data.favoriteOrder)
-      choice.title = '按站点的收藏时间重新分页，网站也可能记住该顺序';
+      choice.title = t('按站点的收藏时间重新分页，网站也可能记住该顺序');
     buttons.set(key, choice);
     sort.append(choice);
   }
@@ -242,7 +316,7 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
     direction?.remove();
     if (by !== 'site') {
       direction = btn(
-        asc ? '升序' : '降序',
+        asc ? t('升序') : t('降序'),
         'arrow',
         () => change(by, !asc),
         'outline ' + (asc ? 'asc' : 'desc'),
@@ -256,22 +330,22 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
     const partial = canLoad || data.total > data.items.length;
     const localOrder = by !== 'site' && (by !== data.favoriteOrder || asc);
     const info = [];
-    if (!partial && data.pagesLoaded) info.push('已合并全部 ' + data.pagesLoaded + ' 页');
+    if (!partial && data.pagesLoaded) info.push(t('已合并全部 {0} 页', data.pagesLoaded));
     else if (partial && localOrder)
-      info.push(data.pagesLoaded ? '仅对已合并的 ' + data.pagesLoaded + ' 页排序' : '仅对本页排序');
-    else if (canLoad) info.push('按站点顺序翻页');
+      info.push(data.pagesLoaded ? t('仅对已合并的 {0} 页排序', data.pagesLoaded) : t('仅对本页排序'));
+    else if (canLoad) info.push(t('按站点顺序翻页'));
     if (by === 'seen' && data.items.length)
       info.push(
         data.items.some((item) => readTime(record(item)))
-          ? '本机无阅读记录的排在最后'
-          : '本机暂无这些画廊的阅读记录，保留站点顺序',
+          ? t('本机无阅读记录的排在最后')
+          : t('本机暂无这些画廊的阅读记录，保留站点顺序'),
       );
     if (info.length) scope.append(h('span', '', info.join(' · ')));
     if (canLoad && localOrder && (data.pagesLoaded || 1) < maxPages) {
       const limit = Math.min(batchSize, maxPages - (data.pagesLoaded || 1));
       scope.append(
         btn(
-          '合并排序（最多再加载 ' + limit + ' 页）',
+          t('合并排序（最多再加载 {0} 页）', limit),
           'add',
           (e) => attempt(() => loadMore(r, draw), e.currentTarget),
           'link',
@@ -279,7 +353,7 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
       );
     }
     if (partial && by === 'posted' && data.favoriteOrder !== 'posted')
-      scope.append(btn('按发布日期重新分页', 'cloud', () => requestOrder('posted'), 'link'));
+      scope.append(btn(t('按发布日期重新分页'), 'cloud', () => requestOrder('posted'), 'link'));
   }
   reflect();
   return () => {

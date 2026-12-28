@@ -59,10 +59,10 @@ const detail = `<h1 id="gn">${titles[0]}</h1><h1 id="gj">夏の終わり</h1>
 <div id="taglist"><div id="td_artist:atelier"></div><div id="td_language:chinese"></div><div id="td_other:artbook"></div></div>
 <div id="gdt">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<a href="/s/afecef1234/1-${n}"><img src="https://ehgt.org/t/${n}.jpg"></a>`).join('')}</div>`;
 const file = async (name) => readFile(name, 'utf8');
-async function mount(t, web = false, shared = false, legacy = false) {
+async function mount(t, web = false, shared = false, legacy = false, language = 'zh-CN') {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());
-  const tab = await browser.newPage({ viewport: { width: 1220, height: 820 } });
+  const tab = await browser.newPage({ locale: language, viewport: { width: 1220, height: 820 } });
   tab.setDefaultTimeout(4000);
   const errors = [];
   tab.on('pageerror', (e) => errors.push(e.message));
@@ -87,9 +87,10 @@ async function mount(t, web = false, shared = false, legacy = false) {
   await tab.addInitScript({ content: `window.chrome.webview=new EventTarget();` + buffers + sdk });
   // 在模块初始化读取本地设置之前模拟升级前的分类与代理配置。
   if (web)
-    await tab.addInitScript(() =>
-      localStorage.setItem('shiori.1.prefs', JSON.stringify({ exclude: 767, proxy: 'direct' })),
-    );
+    await tab.addInitScript(() => {
+      if (!localStorage.getItem('shiori.1.prefs'))
+        localStorage.setItem('shiori.1.prefs', JSON.stringify({ exclude: 767, proxy: 'direct' }));
+    });
   if (legacy)
     await tab.addInitScript((title) => {
       localStorage.setItem('shiori.1.prefs', JSON.stringify({ start: 'shelf', size: 145 }));
@@ -98,224 +99,332 @@ async function mount(t, web = false, shared = false, legacy = false) {
     }, titles[0]);
   await tab.goto('https://asako.invalid/index.html', { waitUntil: 'commit' });
   await tab.waitForLoadState('domcontentloaded');
-  await tab.evaluate(
-    ({ colors, list, detail, web, shared }) => {
-      const port = window.chrome.webview;
-      const dispatch = (window.send = (data) => port.dispatchEvent(new MessageEvent('message', { data })));
-      const sample = (n) => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 480;
-        canvas.height = 660;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = ['#367991', '#d59164', '#588078', '#716297', '#cc7941'][n % 5];
-        ctx.fillRect(0, 0, 480, 660);
-        ctx.fillStyle = '#ffedc9';
-        ctx.beginPath();
-        ctx.arc(295, 190 + n * 9, 70, 0, 2 * Math.PI);
-        ctx.fill();
-        ctx.fillStyle = '#122b4b88';
-        ctx.beginPath();
-        ctx.lineTo(0, 380);
-        ctx.lineTo(260, 248 + n * 9);
-        ctx.lineTo(480, 500);
-        ctx.lineTo(480, 660);
-        ctx.lineTo(0, 660);
-        ctx.fill();
-        ctx.font = '32px serif';
-        ctx.fillStyle = '#fff';
-        ctx.fillText('STUDY  /  ' + (n + 1), 36, 578);
-        const base64 = canvas.toDataURL('image/png').split(',')[1];
-        return { base64, size: atob(base64).length, mime: 'image/png' };
-      };
-      const cache = new Map();
-      window.calls = [];
-      let signedIn = false,
-        pending,
-        favorite = null;
-      window.completeWeb = (ok, error) => {
-        if (!pending) throw Error('当前没有待处理的网页登录');
-        if (ok) signedIn = true;
-        dispatch({ type: 'reply', id: pending, data: { ok: true }, error });
-        pending = null;
-      };
-      // 模拟宿主异步归还共享缓冲区；实际的分块、取消、字节复制和释放仍由 SDK 与扩展完成。
-      window.blocks = [];
-      window.peak = 0;
-      let active = 0;
-      port.postMessage = ({ data: m, id, type, assetId, offset, length }) => {
-        if (type === 'read_asset') {
-          window.peak = Math.max(window.peak, ++active);
-          window.blocks.push([assetId, offset, length]);
-          setTimeout(() => {
-            --active;
-            const buffer = new Uint8Array(length).fill(Number(assetId.slice(6)) + (offset ? 10 : 0)).buffer;
-            port.dispatchEvent(
-              Object.assign(new Event('sharedbufferreceived'), {
-                additionalData: { type: 'asako:bytes', id },
-                getBuffer: () => buffer,
-              }),
+  const initHost = () =>
+    tab.evaluate(
+      ({ colors, list, detail, web, shared }) => {
+        const port = window.chrome.webview;
+        const dispatch = (window.send = (data) => port.dispatchEvent(new MessageEvent('message', { data })));
+        const sample = (n) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 480;
+          canvas.height = 660;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = ['#367991', '#d59164', '#588078', '#716297', '#cc7941'][n % 5];
+          ctx.fillRect(0, 0, 480, 660);
+          ctx.fillStyle = '#ffedc9';
+          ctx.beginPath();
+          ctx.arc(295, 190 + n * 9, 70, 0, 2 * Math.PI);
+          ctx.fill();
+          ctx.fillStyle = '#122b4b88';
+          ctx.beginPath();
+          ctx.lineTo(0, 380);
+          ctx.lineTo(260, 248 + n * 9);
+          ctx.lineTo(480, 500);
+          ctx.lineTo(480, 660);
+          ctx.lineTo(0, 660);
+          ctx.fill();
+          ctx.font = '32px serif';
+          ctx.fillStyle = '#fff';
+          ctx.fillText('STUDY  /  ' + (n + 1), 36, 578);
+          const base64 = canvas.toDataURL('image/png').split(',')[1];
+          return { base64, size: atob(base64).length, mime: 'image/png' };
+        };
+        const cache = new Map();
+        window.calls = [];
+        let signedIn = false,
+          pending,
+          favorite = null;
+        window.signOutElsewhere = () => {
+          signedIn = false;
+          window.dispatchEvent(new StorageEvent('storage', { key: 'shiori.1.session-change' }));
+        };
+        window.completeWeb = (ok, error) => {
+          if (!pending) throw Error('当前没有待处理的网页登录');
+          if (ok) signedIn = true;
+          dispatch({ type: 'reply', id: pending, data: { ok: true }, error });
+          pending = null;
+        };
+        // 模拟宿主异步归还共享缓冲区；实际的分块、取消、字节复制和释放仍由 SDK 与扩展完成。
+        window.blocks = [];
+        window.peak = 0;
+        let active = 0;
+        port.postMessage = ({ data: m, id, type, assetId, offset, length }) => {
+          if (type === 'read_asset') {
+            window.peak = Math.max(window.peak, ++active);
+            window.blocks.push([assetId, offset, length]);
+            setTimeout(() => {
+              --active;
+              const buffer = new Uint8Array(length).fill(Number(assetId.slice(6)) + (offset ? 10 : 0)).buffer;
+              port.dispatchEvent(
+                Object.assign(new Event('sharedbufferreceived'), {
+                  additionalData: { type: 'asako:bytes', id },
+                  getBuffer: () => buffer,
+                }),
+              );
+            }, 15);
+            return;
+          }
+          if (type === 'cancel' && id === pending) window.cancelled = true;
+          if (type !== 'invoke') return;
+          const { password, cookie, ...fields } = m;
+          window.calls.push(cookie ? { ...fields, cookie: true } : fields);
+          if (m.op === 'web_login') {
+            pending = id;
+            return;
+          }
+          if (m.op === 'text' && m.url.startsWith('https://exhentai.org/') && !signedIn && !m.cookie) {
+            dispatch({ type: 'reply', id, error: 'Runtime error: ExHentai 未确认访问权限 (line 314)' });
+            return;
+          }
+          if (m.op === 'login') {
+            setTimeout(
+              () =>
+                dispatch({
+                  type: 'reply',
+                  id,
+                  error: 'Runtime error: 论坛要求网页验证，请在官方登录页完成验证。 (line 12)',
+                }),
+              6,
             );
-          }, 15);
-          return;
-        }
-        if (type === 'cancel' && id === pending) window.cancelled = true;
-        if (type !== 'invoke') return;
-        const { password, cookie, ...fields } = m;
-        window.calls.push(cookie ? { ...fields, cookie: true } : fields);
-        if (m.op === 'web_login') {
-          pending = id;
-          return;
-        }
-        if (m.op === 'text' && m.url.startsWith('https://exhentai.org/') && !signedIn && !m.cookie) {
-          dispatch({ type: 'reply', id, error: 'Runtime error: ExHentai 未确认访问权限 (line 314)' });
-          return;
-        }
-        if (m.op === 'login') {
-          setTimeout(
-            () =>
-              dispatch({
-                type: 'reply',
-                id,
-                error: 'Runtime error: 论坛要求网页验证，请在官方登录页完成验证。 (line 12)',
-              }),
-            6,
-          );
-          return;
-        }
-        let data = null;
-        if (m.op === 'text') data = m.url.includes('/g/') ? detail : list;
-        if (m.op === 'text' && window.autoPages) {
-          const url = new URL(m.url);
-          if (url.pathname === '/' && url.searchParams.has('next')) {
-            if (!window.nextTried) {
-              window.nextTried = true;
-              return dispatch({ type: 'reply', id, error: 'Timeout' });
+            return;
+          }
+          let data = null;
+          if (m.op === 'text') data = m.url.includes('/g/') ? detail : list;
+          if (m.op === 'text' && window.autoPages) {
+            const url = new URL(m.url);
+            if (url.pathname === '/' && url.searchParams.has('next')) {
+              if (!window.nextTried) {
+                window.nextTried = true;
+                return dispatch({ type: 'reply', id, error: 'Timeout' });
+              }
+              data = list.replace('/g/1/', '/g/11/').replace('夏天的尾巴 · 海边的铁道', '远山与云');
+            } else if (url.pathname === '/') {
+              data += '<a id="unext" href="?next=10">下一页</a>';
+            } else if (url.pathname.startsWith('/g/')) {
+              const second = url.searchParams.get('p') === '1';
+              const start = second ? 19 : 1;
+              data =
+                detail.split('<div id="gdt">')[0].replace('7 pages', '36 pages') +
+                '<div id="gdt">' +
+                Array.from(
+                  { length: 18 },
+                  (_, i) =>
+                    '<a href="/s/afecef1234/1-' +
+                    (start + i) +
+                    '"><img src="https://ehgt.org/t/' +
+                    (start + i) +
+                    '.jpg"></a>',
+                ).join('') +
+                '</div>';
             }
-            data = list.replace('/g/1/', '/g/11/').replace('夏天的尾巴 · 海边的铁道', '远山与云');
-          } else if (url.pathname === '/') {
-            data += '<a id="unext" href="?next=10">下一页</a>';
-          } else if (url.pathname.startsWith('/g/')) {
-            const second = url.searchParams.get('p') === '1';
-            const start = second ? 19 : 1;
+          }
+          if (m.url?.includes('/favorites.php')) {
+            const change = m.url.includes('?inline_set=fs_f');
+            const ordered = change && !window.rejectOrder;
             data =
-              detail.split('<div id="gdt">')[0].replace('7 pages', '36 pages') +
-              '<div id="gdt">' +
-              Array.from(
-                { length: 18 },
-                (_, i) =>
-                  '<a href="/s/afecef1234/1-' +
-                  (start + i) +
-                  '"><img src="https://ehgt.org/t/' +
-                  (start + i) +
-                  '.jpg"></a>',
-              ).join('') +
-              '</div>';
+              '<div class="searchnav"><select><option selected>' +
+              (ordered ? 'Favorited Time' : 'Published Time') +
+              '</option></select></div>' +
+              list;
+            if (window.manyFavorites) {
+              const offset = Number(new URL(m.url).searchParams.get('next') || 0);
+              data = data
+                .replace(/\/g\/(\d+)\//g, (_, gid) => '/g/' + (Number(gid) + offset) + '/')
+                .replace(/class="glink">/g, '$&' + offset + ' · ');
+              if (offset < 30)
+                data += '<a id="unext" href="/favorites.php?next=' + (offset + 10) + '">下一页</a>';
+            }
+            if (change && window.holdOrder) {
+              window.finishOrder = () => dispatch({ type: 'reply', id, data });
+              return;
+            }
           }
-        }
-        if (m.url?.includes('/favorites.php')) {
-          const change = m.url.includes('?inline_set=fs_f');
-          const ordered = change && !window.rejectOrder;
-          data =
-            '<div class="searchnav"><select><option selected>' +
-            (ordered ? 'Favorited Time' : 'Published Time') +
-            '</option></select></div>' +
-            list;
-          if (window.manyFavorites) {
-            const offset = Number(new URL(m.url).searchParams.get('next') || 0);
-            data = data
-              .replace(/\/g\/(\d+)\//g, (_, gid) => '/g/' + (Number(gid) + offset) + '/')
-              .replace(/class="glink">/g, '$&' + offset + ' · ');
-            if (offset < 30)
-              data += '<a id="unext" href="/favorites.php?next=' + (offset + 10) + '">下一页</a>';
-          }
-          if (change && window.holdOrder) {
-            window.finishOrder = () => dispatch({ type: 'reply', id, data });
-            return;
-          }
-        }
-        if (m.url?.includes('/g/1/') && favorite)
-          data += `<div id="fav"><div class="i" style="background-position:0px -${favorite.favcat * 19 + 2}px"></div><a id="favoritelink">收藏夹 ${favorite.favcat}</a></div>`;
-        if (m.json?.method === 'gdata')
-          data = JSON.stringify({
-            gmetadata: m.json.gidlist.map(([gid, token]) => ({
-              gid,
-              token,
-              filecount: '7',
-              tags: [gid === 1 ? 'artist:atelier' : 'artist:atelier studio', 'language:chinese'],
-            })),
-          });
-        // 收藏夹只在本次测试页面内存中存在。先读分组与备注，再提交并重新打开核对。
-        if (m.url?.includes('/gallerypopups.php')) {
-          if (m.form) {
-            favorite = m.form.favcat === 'favdel' ? null : m.form;
-            data = '<p id="favorite-saved">ok</p>';
-          } else if (window.failFavoriteRead) {
-            window.failFavoriteRead = false;
-            dispatch({ type: 'reply', id, error: 'Timeout' });
-            return;
-          } else {
-            // 新建时站点也会默认勾选 0 号收藏夹，不能误判成已收藏。
-            const action = favorite
-              ? '<input type="radio" name="favcat" value="favdel">'
-              : '<input name="apply" value="Add to Favorites">';
-            data = `<div id="galpop"><input type="radio" name="favcat" value="${favorite?.favcat ?? 0}" checked>
+          if (m.url?.includes('/g/1/') && favorite)
+            data += `<div id="fav"><div class="i" style="background-position:0px -${favorite.favcat * 19 + 2}px"></div><a id="favoritelink">收藏夹 ${favorite.favcat}</a></div>`;
+          if (m.json?.method === 'gdata')
+            data = JSON.stringify({
+              gmetadata: m.json.gidlist.map(([gid, token]) => ({
+                gid,
+                token,
+                filecount: '7',
+                tags: [gid === 1 ? 'artist:atelier' : 'artist:atelier studio', 'language:chinese'],
+              })),
+            });
+          // 收藏夹只在本次测试页面内存中存在。先读分组与备注，再提交并重新打开核对。
+          if (m.url?.includes('/gallerypopups.php')) {
+            if (m.form) {
+              favorite = m.form.favcat === 'favdel' ? null : m.form;
+              data = '<p id="favorite-saved">ok</p>';
+            } else if (window.failFavoriteRead) {
+              window.failFavoriteRead = false;
+              dispatch({ type: 'reply', id, error: 'Timeout' });
+              return;
+            } else {
+              // 新建时站点也会默认勾选 0 号收藏夹，不能误判成已收藏。
+              const action = favorite
+                ? '<input type="radio" name="favcat" value="favdel">'
+                : '<input name="apply" value="Add to Favorites">';
+              data = `<div id="galpop"><input type="radio" name="favcat" value="${favorite?.favcat ?? 0}" checked>
               ${action}<textarea name="favnote">${favorite?.favnote || ''}</textarea></div>`;
+            }
           }
-        }
-        if (m.op === 'logout') signedIn = false;
-        if (m.op === 'status' || m.op === 'logout')
-          data = {
-            loggedIn: !!m.cookie || signedIn,
-            ex: !!m.cookie,
-            member: m.cookie ? '123' : signedIn ? '456' : '',
-          };
-        if (m.op === 'thumb') data = sample(+m.url.match(/(\d+)\.jpg/)[1]);
-        if (m.op === 'scan') data = Array.from(cache.keys());
-        if (m.op === 'chunk') data = cache.get(m.page) || null;
-        if (m.op === 'asset') {
-          data = { id: 'asset-' + m.page, size: 1048576 + 11, mime: 'image/png' };
-          window.onRegister?.(m.page);
-        }
-        if (m.op === 'gallery') data = { count: m.count, start: m.start, offline: m.offline };
-        if (m.op === 'chooseDownloadDir') window.custom = true;
-        if (m.op === 'resetDownloadDir') window.custom = false;
-        if (m.op === 'chooseBookDir' && !window.cancelOnce) {
-          window.onceDir = 'E:\\单次下载';
-          data = { custom: true, path: window.onceDir };
-        }
-        if (m.op === 'prepareBook') {
-          if (m.migrate || window.savedDir === undefined) {
-            window.savedDir = window.onceDir || (window.custom ? 'D:\\画册' : '');
-            window.onceDir = '';
+          if (m.op === 'logout') signedIn = false;
+          if (m.op === 'status' || m.op === 'logout')
+            data = {
+              loggedIn: !!m.cookie || signedIn,
+              ex: !!m.cookie,
+              member: m.cookie ? '123' : signedIn ? '456' : '',
+            };
+          if (m.op === 'thumb') data = sample(+m.url.match(/(\d+)\.jpg/)[1]);
+          if (m.op === 'scan') data = Array.from(cache.keys());
+          if (m.op === 'chunk') data = cache.get(m.page) || null;
+          if (m.op === 'asset') {
+            data = { id: 'asset-' + m.page, size: 1048576 + 11, mime: 'image/png' };
+            window.onRegister?.(m.page);
           }
-          data = { custom: !!window.savedDir, path: window.savedDir || 'C:\\ASV\\pages' };
-        }
-        if (['downloadDir', 'resetDownloadDir', 'chooseDownloadDir', 'openDir'].includes(m.op))
-          data = { custom: !!window.custom, path: window.custom ? 'D:\\画册' : 'C:\\ASV\\pages' };
-        if (m.op === 'download') {
-          if (window.pauseTransfers) return;
-          cache.set(m.page, sample(m.page - 1));
-          data = { size: cache.get(m.page).size };
-        }
-        setTimeout(() => dispatch({ type: 'reply', id, data }), m.op === 'download' ? 60 : 6);
-      };
-      dispatch({ type: 'asako:visibility', active: true });
-      dispatch({
-        type: 'init',
-        colors,
-        capabilities: { web_login: web, read_bytes: shared, read_asset: shared, capture_session: web },
-      });
-    },
-    { colors, list, detail, web, shared },
-  );
+          if (m.op === 'gallery') data = { count: m.count, start: m.start, offline: m.offline };
+          if (m.op === 'chooseDownloadDir') window.custom = true;
+          if (m.op === 'resetDownloadDir') window.custom = false;
+          if (m.op === 'chooseBookDir' && !window.cancelOnce) {
+            window.onceDir = 'E:\\单次下载';
+            data = { custom: true, path: window.onceDir };
+          }
+          if (m.op === 'prepareBook') {
+            if (m.migrate || window.savedDir === undefined) {
+              window.savedDir = window.onceDir || (window.custom ? 'D:\\画册' : '');
+              window.onceDir = '';
+            }
+            data = { custom: !!window.savedDir, path: window.savedDir || 'C:\\ASV\\pages' };
+          }
+          if (['downloadDir', 'resetDownloadDir', 'chooseDownloadDir', 'openDir'].includes(m.op))
+            data = { custom: !!window.custom, path: window.custom ? 'D:\\画册' : 'C:\\ASV\\pages' };
+          if (m.op === 'download') {
+            if (window.pauseTransfers) return;
+            cache.set(m.page, sample(m.page - 1));
+            data = { size: cache.get(m.page).size };
+          }
+          setTimeout(() => dispatch({ type: 'reply', id, data }), m.op === 'download' ? 60 : 6);
+        };
+        dispatch({ type: 'asako:visibility', active: true });
+        dispatch({
+          type: 'init',
+          colors,
+          capabilities: { web_login: web, read_bytes: shared, read_asset: shared, capture_session: web },
+        });
+      },
+      { colors, list, detail, web, shared },
+    );
+  await initHost();
   const click = (name, root = 'body') => tab.locator(root).getByRole('button', { name, exact: true }).click();
   const shot = async (name) => {
     await tab.waitForTimeout(320);
     await tab.screenshot({ path: '.work/' + name + '.png' });
   };
   await tab.waitForSelector(legacy ? '.empty' : '.tile img[src]');
-  return { tab, click, shot, errors };
+  return { tab, click, shot, errors, initHost };
 }
+
+// 从系统语言启动，测试实际界面，不通过替换 DOM 文案制作截图。模拟站点的书名
+// 在所有语言下应逐字保留；截图只含测试数据，不能放入任何真实登录信息。
+const languages = [
+  ['zh-CN', 'zh', '设置', '登录', '取消', '云端收藏', '更多下载选项', '另存为…', '开始阅读'],
+  [
+    'en-US',
+    'en',
+    'Settings',
+    'Sign in',
+    'Cancel',
+    'Favorites',
+    'More download options',
+    'Save as…',
+    'Start reading',
+  ],
+  [
+    'ja-JP',
+    'ja',
+    '設定',
+    'ログイン',
+    'キャンセル',
+    'お気に入り',
+    'ダウンロードのその他の操作',
+    '名前を付けて保存…',
+    '読む',
+  ],
+];
+for (const [system, lang, settings, login, cancel, favorites, more, save, start] of languages)
+  test('跟随系统、登录和下载演示，切换语言保留书名和查询：' + lang, async (t) => {
+    const { tab, click, errors, initHost } = await mount(t, true, false, false, system);
+    const tag = lang === 'zh' ? 'zh-CN' : lang;
+    const check = async () => {
+      assert.equal(await tab.locator('html').getAttribute('lang'), tag);
+      assert.equal(await tab.locator('.tile').first().locator('strong').innerText(), titles[0]);
+      assert.equal(await tab.getByRole('button', { name: favorites, exact: true }).count(), 1);
+    };
+    await check();
+    const capture = async (name, selector) => {
+      await tab.waitForTimeout(240);
+      const path = '.work/demo-' + name + '-' + lang + '.png';
+      if (selector) await tab.locator(selector).screenshot({ path, style: '#shell{visibility:hidden}' });
+      // 登录结果已经反映在侧栏，截图不保留瞬时通知，避免它遮挡书目。
+      else await tab.screenshot({ path, style: '#notice{visibility:hidden}' });
+    };
+    await click(login, '#rail');
+    await capture('login', 'dialog');
+    await click(cancel, 'dialog');
+    await tab.locator('.tile').first().click();
+    await tab.waitForSelector('.preview img[src]');
+    await tab.getByRole('button', { name: start, exact: true }).waitFor();
+    await click(more);
+    await tab.getByRole('menuitem', { name: save, exact: true }).waitFor();
+    await capture('download');
+    await tab.keyboard.press('Escape');
+    await tab.keyboard.press('Backspace');
+    await tab.waitForSelector('.tile');
+    const q = 'artist:"旅行" $& {0}';
+    await tab.locator('#query').fill(q);
+    await click(settings, '#rail');
+    const choice = tab.locator('#ui-language');
+    assert.equal(await choice.inputValue(), 'auto');
+    await capture('settings', 'dialog');
+    const override = lang === 'en' ? 'ja' : 'en';
+    await choice.selectOption(override);
+    assert.equal(await tab.locator('html').getAttribute('lang'), override);
+    assert.equal(await tab.locator('#query').inputValue(), q);
+    assert.equal(await tab.locator('dialog h2').innerText(), override === 'en' ? 'Settings' : '設定');
+    await tab.reload({ waitUntil: 'domcontentloaded' });
+    await initHost();
+    await tab.waitForSelector('.tile');
+    assert.equal(await tab.locator('html').getAttribute('lang'), override);
+    await click(override === 'en' ? 'Settings' : '設定', '#rail');
+    await choice.selectOption('auto');
+    await tab.setViewportSize({ width: 360, height: 670 });
+    await tab.waitForTimeout(120);
+    assert.ok(await tab.locator('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await tab.locator('dialog .modal header button').click();
+    await tab.setViewportSize({ width: 1220, height: 820 });
+    await tab.waitForSelector('.tile');
+    await check();
+    const [block, category, open, account, order] = {
+      zh: ['全局屏蔽', '分类', '打开登录窗口', '管理账号', '收藏日期'],
+      en: ['Blocklist', 'Categories', 'Open sign-in window', 'Manage account', 'Date added'],
+      ja: ['ブロック設定', 'カテゴリー', 'ログイン画面を開く', 'アカウント管理', '登録日'],
+    }[lang];
+    await click(block, '#rail');
+    await click(category, 'dialog .rule-tabs');
+    await tab.locator('.blocked-categories input').last().check();
+    await capture('block', 'dialog');
+    await tab.locator('dialog .modal header button').click();
+    await click(login, '#rail');
+    await click(open, 'dialog');
+    await tab.evaluate(() => completeWeb(true));
+    await tab.getByRole('button', { name: account, exact: true }).waitFor();
+    await click(favorites, '#rail');
+    await click(order, '.favorite-sort');
+    await tab.getByRole('button', { name: order, pressed: true }).waitFor();
+    await tab.waitForSelector('.tile img[src]');
+    await capture('favorites');
+    assert.deepEqual(errors, []);
+  });
 
 test('连续浏览：延迟加载下一页、超时重试、跨页去重、预览自动展开并恢复位置', async (t) => {
   const { tab, click, errors } = await mount(t);
@@ -787,9 +896,41 @@ test('默认收藏夹回读超时：只读重试，不重复提交或伪造收�
   await tab.getByText('取消收藏', { exact: true }).waitFor();
   await click('关闭', 'dialog');
   assert.equal(await tab.locator('#page .cloud-favorite').getAttribute('title'), '管理云端收藏 · 收藏夹 0');
+  await click('设置', '#rail');
+  await tab.locator('#ui-language').selectOption('en');
+  await tab.locator('dialog .modal header button').click();
+  assert.equal(
+    await tab.locator('#page .cloud-favorite').getAttribute('title'),
+    'Manage favorite · Folder 0',
+  );
   assert.deepEqual(await tab.evaluate(() => calls.filter((c) => c.form).map((c) => c.form.favcat)), [0]);
-  await click('返回', '#toolbar');
+  await tab.keyboard.press('Backspace');
   assert.equal(await tab.locator('.tile .flag').count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('跨窗口改语言后退出账号：安全关书，返回新语言的历史页', async (t) => {
+  const { tab, click, errors } = await mount(t, true);
+  await click('登录', '#rail');
+  await click('打开登录窗口');
+  await tab.evaluate(() => completeWeb(true));
+  await tab.getByRole('button', { name: '管理账号' }).waitFor();
+  await tab.locator('.tile').first().click();
+  await click('开始阅读', '#page');
+  await tab.waitForSelector('#reader .er-stage img');
+  // 模拟另一个 WebView 的两次存储变更。阅读中不重排正在看的书页。
+  await tab.evaluate(() => {
+    const key = 'shiori.1.prefs';
+    const saved = JSON.parse(localStorage.getItem(key) || '{}');
+    localStorage.setItem(key, JSON.stringify({ ...saved, uiLanguage: 'ja' }));
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  });
+  assert.equal(await tab.locator('html').getAttribute('lang'), 'zh-CN');
+  await tab.evaluate(() => signOutElsewhere());
+  await tab.waitForSelector('#reader .er-reader', { state: 'detached' });
+  assert.equal(await tab.locator('html').getAttribute('lang'), 'ja');
+  assert.equal(await tab.locator('#page h1').innerText(), '閲覧履歴');
+  await tab.getByRole('button', { name: 'ログイン', exact: true }).waitFor();
   assert.deepEqual(errors, []);
 });
 

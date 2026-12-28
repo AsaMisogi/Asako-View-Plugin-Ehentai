@@ -140,7 +140,7 @@
   min-width: 0;
 }
 .range-row .field:first-child {
-  width: 51%;
+  width: 53%;
 }
 .range-row input[type='number'].input {
   width: 91px;

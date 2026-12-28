@@ -1,13 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {JSDOM} from '../.work/node_modules/jsdom/lib/api.js';
 import {Site, parseGalleryURL, galleryURL} from '../site.js';
+import {errorReason, errorText} from '../errors.js';
+import {setLanguage} from '../i18n.js';
 
 // 只用人工构造的页面检查解析及出站协议；不访问真实站点、账号或画廊。
 globalThis.DOMParser = new JSDOM('').window.DOMParser;
 const eh = 'https://e-hentai.org';
 const ex = 'https://exhentai.org';
 const ref = {gid: 42, token: '01bcde93ab'};
+test('界面错误随语言切换，协议判断和站点原文不变；既有下载记录可重新显示', (t) => {
+  t.after(() => setLanguage('zh'));
+  const challenge = 'Runtime error: 论坛要求网页验证，请在官方登录页完成验证。 (line 110, position 9)\n in function login';
+  const external = '山の写真 {0} / $&';
+  const saved = '第 17 页未缓存，请补全下载或在线阅读';
+  // 收集固定提示，保证新增的脚本、站点和下载异常也有翻译。带参数的错误单独断言。
+  const sources = ['main.rhai', 'site.js', 'library.js'].map(file =>
+    readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
+  const keys = sources.flatMap(source => Array.from(
+    source.matchAll(/(?:throw |(?:Error|DOMException)\()['"]([^'"\r\n]*\p{Script=Han}[^'"\r\n]*)['"](?=[,;)])/gu),
+    match => match[1]
+  ));
+  assert.ok(keys.includes('ExHentai 未确认访问权限'));
+  for (const lang of ['en','ja']) {
+    setLanguage(lang);
+    for (const key of keys) {
+      assert.notEqual(errorText(key), key, lang + ': ' + key);
+    }
+    assert.equal(errorReason(Error(challenge)), '论坛要求网页验证，请在官方登录页完成验证。');
+    assert.match(errorText(challenge), lang === 'en' ? /verification/ : /認証/);
+    assert.match(errorText(saved), lang === 'en' ? /Page 17/ : /17 ページ目/);
+    assert.match(errorText('第 32 页的地址找不到，请重新载入画廊。'), lang === 'en' ? /Page 32/ : /32 ページ目/);
+    assert.match(errorText('站点返回 HTTP 503'), /HTTP 503/);
+    assert.match(errorText('响应超过 8388608 字节'), lang === 'en' ? /8388608 bytes/ : /8388608 バイト/);
+    assert.match(errorText('file_changed'), lang === 'en' ? /file changed/ : /変更/);
+    assert.match(errorText('HTTPS 请求失败，请检查地址、网络或证书'), lang === 'en' ? /certificate/ : /証明書/);
+    assert.match(errorText(Error('Timeout')), lang === 'en' ? /timed out/ : /タイムアウト/);
+    assert.equal(errorText(external), external);
+    assert.ok(errorText('站点拒绝了操作：' + external).endsWith(external));
+  }
+  setLanguage('zh');
+  assert.equal(errorText(saved), saved);
+});
 test('新收藏默认选中第一组，不应误显示已收藏', async () => {
   const popup='<div class="nosel"><div><input type="radio" name="favcat" checked value="0"></div></div>';
   const add=await site(popup+'<input type=submit name=apply value="Add to Favorites">').favoriteInfo(ref);

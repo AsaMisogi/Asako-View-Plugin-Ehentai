@@ -8,9 +8,16 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parent
-ASSETS = ('plugin.toml', 'main.rhai', 'index.html', 'boot.js', 'app.js', 'library.js',
+# 显式列出三语指南使用的示例图，不扫描截图目录，防止打入原图、个人配置或调试截图。
+GUIDES = ('README.md', 'README.en.md', 'README.ja.md', 'WEB_LOGIN.md', 'CONTRIBUTING.md',
+          'docs/images/library.png',
+          *(f'docs/images/{feature}-{lang}.png'
+            for lang in ('zh', 'ja', 'en')
+            for feature in ('reader', 'login', 'favorites', 'filters', 'block', 'download')))
+ASSETS = ('plugin.toml', 'main.rhai', 'index.html', 'eh.svg', 'boot.js', 'app.js', 'library.js',
+          'i18n.js', 'messages.js', 'errors.js',
           'search.js', 'search.css', 'favorites.js', 'favorites.css', 'rules.js',
-          'ui.js', 'site.js', 'reader.js', 'style.css', 'reader.css', 'README.md', 'WEB_LOGIN.md')
+          'ui.js', 'site.js', 'reader.js', 'style.css', 'reader.css', *GUIDES)
 
 
 def build(output, prefix='', files=ASSETS):

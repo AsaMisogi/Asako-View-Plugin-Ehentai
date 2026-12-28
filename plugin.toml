@@ -1,9 +1,9 @@
 api = 2
 id = "asako-ehentai"
 name = "ASV-Hentai"
-version = "1.5.1"
+version = "1.6.0"
 author = "AsaMisogi"
-description = "在 AsakoView 浏览 E-Hentai / ExHentai 漫画与画廊。网页登录、云端收藏、连续浏览、缩略图导航、快捷搜索、分类与标签屏蔽、原生看图和自选目录离线下载。推荐 AsakoView 1.6.0+，仅限成人。"
+description = "E-Hentai / ExHentai 漫画与画廊阅读器 · Gallery reader · ギャラリービューアー。中日英界面，支持网页登录、云端收藏、快捷搜索、分类与标签屏蔽、原生看图和离线下载。推荐 Asako View 1.6.0+。"
 context = "metadata"
 entry = "main.rhai"
 launcher = "view:library"

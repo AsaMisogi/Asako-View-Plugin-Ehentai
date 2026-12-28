@@ -1,9 +1,9 @@
 /**
  * 站点适配层：从 E / Ex 的几种列表、详情页中提取同一份书目。
  *
- * 协议与版式参考 JHenTai 的 eh_request、search_config 及 eh_spider_parser；
- * 不引用 Flutter 代码。所有 I/O 交给注入的 Rhai 调用，不在页面接触会话、
+ * 所有 I/O 交给注入的 Rhai 调用，不在页面接触会话、
  * 图片直链或评分密钥。这里产生的文字要用 textContent 显示。
+ * 错误正文保留统一的源语言；errors.js 在显示时翻译，不改动站点字段及用户输入。
  */
 const ORIGIN = { eh: 'https://e-hentai.org', ex: 'https://exhentai.org' };
 const FEEDS = {

@@ -101,7 +101,9 @@ fn install(file: PathBuf, user: &Path, mode: &str, previous: Option<String>) -> 
     let source = if from_market(mode) {
         let repo = repository(REPO).context("市场仓库名无效")?;
         let (item, _) = parse(&repo, &std::fs::read("plugin.toml")?, false)?;
-        for q in ["ASV-Hentai", "ehentai", "exhentai", "E-Hentai", "画廊", "漫画", "AsaMisogi 漫画"] {
+        // 保留旧版搜索词，新增英日文简介后仍需能按作者、名称和用途组合检索。
+        for q in ["ASV-Hentai", "ehentai", "exhentai", "E-Hentai", "画廊", "漫画",
+                  "AsaMisogi 漫画", "Gallery reader", "ギャラリー"] {
             ensure!(item.matches(q), "市场关键词未命中：{q}");
         }
         Source::Market(item)

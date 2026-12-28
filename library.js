@@ -1,4 +1,7 @@
 import { Site, feedURL } from './site.js';
+import { locale, translator } from './i18n.js';
+
+const t = translator({ '画廊 {0}': ['Gallery {0}', 'ギャラリー {0}'] });
 
 // 每本书独立存放，阅读时只更新当前记录。不把登录信息、详情原文或图片直链放入书架。
 const namespace = 'shiori.1.';
@@ -48,7 +51,7 @@ export const keyOf = (b) => [b.site, b.gid, b.token].join('-');
 // 仅持久化不含查询串的封面，避免把临时签名参数写入书架或索引。
 const persistent = (url) => !/[?#]/.test(url);
 export const record = (b) => get('b.' + keyOf(b), {});
-export const titleOf = (b) => (prefs.japanese && b.titleJpn) || b.title || '画廊 ' + b.gid;
+export const titleOf = (b) => (prefs.japanese && b.titleJpn) || b.title || t('画廊 {0}', b.gid);
 export function summary(b) {
   const {
     site,
@@ -229,6 +232,8 @@ export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}
       reject,
       run: async () => {
         const req = { ...msg };
+        // 仅这三个目录动作有原生文字或需要给新建目录命名。站点请求和已绑定路径与界面语言无关。
+        if (['chooseDownloadDir', 'chooseBookDir', 'prepareBook'].includes(msg.op)) req.language = locale();
         if (authenticated) req.member = member;
         if (msg.op === 'text' && msg.url.includes('/favorites.php') && supportsFavoriteSession())
           req.captureSession = true;

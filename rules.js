@@ -1,3 +1,42 @@
+import { translator } from './i18n.js';
+const t = translator({
+  标签: ['Tags', 'タグ'],
+  '每行一个，如 artist:example 或 landscape。省略前缀时匹配任意命名空间。': [
+    'One tag per line, e.g. artist:example or landscape. Omit the prefix to match any namespace.',
+    'タグを 1 行に 1 つ入力します（例：artist:example、landscape）。接頭辞を省くとすべての名前空間が対象になります。',
+  ],
+  上传者: ['Uploaders', '投稿者'],
+  '每行一个完整的上传者名称，忽略大小写。': [
+    'Enter one full uploader name per line. Case does not matter.',
+    '投稿者名を省略せず、1 行に 1 人ずつ入力します。大文字と小文字は区別しません。',
+  ],
+  标题: ['Titles', 'タイトル'],
+  '每行一个标题关键词，同时检查原题和日文标题。': [
+    'One keyword per line. Matches both the original and Japanese titles.',
+    'キーワードを 1 行に 1 つ入力します。原題と日本語タイトルの両方を照合します。',
+  ],
+  画廊: ['Gallery IDs', 'ギャラリー ID'],
+  '每行一个画廊编号，两个站点均生效。': [
+    'Enter one gallery ID per line. This applies to both sites.',
+    'ギャラリー ID を 1 行に 1 つ入力します。両サイトで有効です。',
+  ],
+  综合关键词: ['Keywords', 'キーワード'],
+  '在标题、上传者和标签中查找。旧版屏蔽词保存在这里。': [
+    'Matches titles, uploaders and tags. Keywords from earlier versions appear here.',
+    'タイトル、投稿者、タグを照合します。旧バージョンのブロックワードもここに保存されます。',
+  ],
+  评论: ['Comments', 'コメント'],
+  '每行一个评论关键词；以 @ 开头则屏蔽该用户的评论。': [
+    'One keyword per line. Use @username to hide comments from that user.',
+    'キーワードを 1 行に 1 つ入力します。@ユーザー名 でその人のコメントを非表示にできます。',
+  ],
+  分类: ['Categories', 'カテゴリー'],
+  '勾选要隐藏的分类。它们在搜索、热门榜和云端收藏中都会被隐藏。': [
+    'Hide the selected categories in search results, popular galleries and favorites.',
+    '選んだカテゴリーを検索結果、人気作品、お気に入りで非表示にします。',
+  ],
+});
+
 // 全局规则只在本机判断，不把用户的整份屏蔽清单拼进搜索请求。标签与普通关键词
 // 分开存储：旧版本的 block 仍然是包含匹配，新增标签默认精确匹配，避免误伤近似词。
 const norm = (value) =>
@@ -14,14 +53,29 @@ export const rulesOf = (value) => [
       .filter(Boolean),
   ),
 ];
+// 文案在打开面板时取值；屏蔽清单的字段名、标签与分类 ID 不随界面语言改变。
 export const ruleFields = {
-  blockedTags: ['标签', '每行一个，如 artist:example 或 landscape。省略前缀时匹配任意命名空间。'],
-  blockedUploaders: ['上传者', '每行一个完整的上传者名称，忽略大小写。'],
-  blockedTitles: ['标题', '每行一个标题关键词，同时检查原题和日文标题。'],
-  blockedIds: ['画廊', '每行一个画廊编号，两个站点均生效。'],
-  block: ['综合关键词', '在标题、上传者和标签中查找。旧版屏蔽词保存在这里。'],
-  blockedComments: ['评论', '每行一个评论关键词；以 @ 开头则屏蔽该用户的评论。'],
-  blockedCategories: ['分类', '勾选要隐藏的分类。它们在搜索、热门榜和云端收藏中都会被隐藏。'],
+  get blockedTags() {
+    return [t('标签'), t('每行一个，如 artist:example 或 landscape。省略前缀时匹配任意命名空间。')];
+  },
+  get blockedUploaders() {
+    return [t('上传者'), t('每行一个完整的上传者名称，忽略大小写。')];
+  },
+  get blockedTitles() {
+    return [t('标题'), t('每行一个标题关键词，同时检查原题和日文标题。')];
+  },
+  get blockedIds() {
+    return [t('画廊'), t('每行一个画廊编号，两个站点均生效。')];
+  },
+  get block() {
+    return [t('综合关键词'), t('在标题、上传者和标签中查找。旧版屏蔽词保存在这里。')];
+  },
+  get blockedComments() {
+    return [t('评论'), t('每行一个评论关键词；以 @ 开头则屏蔽该用户的评论。')];
+  },
+  get blockedCategories() {
+    return [t('分类'), t('勾选要隐藏的分类。它们在搜索、热门榜和云端收藏中都会被隐藏。')];
+  },
 };
 
 export function compileRules(prefs) {

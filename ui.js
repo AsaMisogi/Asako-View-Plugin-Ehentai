@@ -1,3 +1,13 @@
+import { translator } from './i18n.js';
+import { errorText } from './errors.js';
+export { errorText, errorReason } from './errors.js';
+
+const t = translator({
+  '正在载入…': ['Loading…', '読み込み中…'],
+  关闭: ['Close', '閉じる'],
+  取消: ['Cancel', 'キャンセル'],
+});
+
 // 所有图标均为包内描边路径。远程字符串只能作为文本节点或经过约束的属性。
 const icons = {
   // 与 plugin.toml 中宿主工具栏使用的 EH 标记保持一致。
@@ -102,7 +112,7 @@ export function check(text, checked, change) {
 export const row = (label, control, note) =>
   h('label', 'field', h('span', '', label, note && h('small', '', note)), control);
 export const group = (title, ...contents) => h('section', 'group', h('h3', '', title), ...contents);
-export const spin = (label = '正在载入…') => h('div', 'loading', h('i', 'spinner'), label);
+export const spin = (label = t('正在载入…')) => h('div', 'loading', h('i', 'spinner'), label);
 export const empty = (symbol, title, desc, ...actions) =>
   h(
     'div',
@@ -112,18 +122,6 @@ export const empty = (symbol, title, desc, ...actions) =>
     desc && h('p', '', desc),
     h('div', 'actions', ...actions)
   );
-export const errorText = (e) =>
-  ({
-    busy: '请求较多，请稍后再试',
-    inactive: '切回扩展后请重试',
-    cancelled: '已取消',
-    Timeout: '连接超时，请检查网络设置',
-  })[e.message] ||
-  e.message
-    ?.split('\n')[0]
-    .replace(/^Runtime error: /, '')
-    .split(' (line ')[0] ||
-  '操作没有完成';
 let timer;
 export function toast(message) {
   const el = $('#notice');
@@ -175,7 +173,7 @@ export function modal(title, content, buttons = [], wide = false) {
     h(
       'section',
       'modal',
-      h('header', 'bar', name, btn('', 'close', dismiss, '', '关闭')),
+      h('header', 'bar', name, btn('', 'close', dismiss, '', t('关闭'))),
       content,
       err,
       buttons.length ? h('footer', 'actions', ...buttons) : null
@@ -186,7 +184,7 @@ export function modal(title, content, buttons = [], wide = false) {
 }
 export function confirm(title, detail, button, action) {
   modal(title, h('p', 'muted', detail), [
-    btn('取消', null, dismiss),
+    btn(t('取消'), null, dismiss),
     btn(
       button,
       null,

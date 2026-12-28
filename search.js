@@ -1,8 +1,71 @@
 import { h, btn, select, input, check, modal, attempt, problem, row } from './ui.js';
+import { locale, translator } from './i18n.js';
+
+const t = translator({
+  不限语言: ['Any language', 'すべての言語'],
+  中文: ['Chinese', '中国語'],
+  日语: ['Japanese', '日本語'],
+  英语: ['English', '英語'],
+  韩语: ['Korean', '韓国語'],
+  法语: ['French', 'フランス語'],
+  德语: ['German', 'ドイツ語'],
+  意大利语: ['Italian', 'イタリア語'],
+  西班牙语: ['Spanish', 'スペイン語'],
+  葡萄牙语: ['Portuguese', 'ポルトガル語'],
+  俄语: ['Russian', 'ロシア語'],
+  波兰语: ['Polish', 'ポーランド語'],
+  匈牙利语: ['Hungarian', 'ハンガリー語'],
+  荷兰语: ['Dutch', 'オランダ語'],
+  泰语: ['Thai', 'タイ語'],
+  越南语: ['Vietnamese', 'ベトナム語'],
+  仅有种子: ['Has torrents', 'Torrent あり'],
+  仅已移除: ['Expunged only', '削除済みのみ'],
+  语言: ['Language', '言語'],
+  上传者: ['Uploader', '投稿者'],
+  标签: ['Tags', 'タグ'],
+  '{0} 个分类': ['{0} categories', '{0} カテゴリー'],
+  '{0}–{1} 页': ['{0}–{1} pages', '{0}～{1} ページ'],
+  '{0} 星起': ['{0}★ and up', '★{0} 以上'],
+  '忽略站点{0}过滤': ['Ignore site filters: {0}', 'サイトのフィルターを無視：{0}'],
+  关键词或标签: ['Keywords or tags', 'キーワードまたはタグ'],
+  画廊语言: ['Gallery language', '作品の言語'],
+  最少页数: ['Min pages', '最小ページ数'],
+  最多页数: ['Max pages', '最大ページ数'],
+  下限: ['Min', '下限'],
+  上限: ['Max', '上限'],
+  不限: ['Any', '指定なし'],
+  '{0} 星以上': ['{0}★ and up', '★{0} 以上'],
+  '5 星': ['5★', '★5'],
+  跳到日期: ['Jump to date', '日付へ移動'],
+  '建议最少页数不超过 1000，最多页数至少 10。两者同时填写时，间隔至少 20 页，且下限不超过上限的 80%。': [
+    'Use a minimum of 1,000 or less and a maximum of 10 or more. If you set both, leave at least 20 pages between them and keep the minimum at or below 80% of the maximum.',
+    '下限は 1,000 以下、上限は 10 以上が目安です。両方指定する場合は 20 ページ以上の差を設け、下限は上限の 80% 以下にしてください。',
+  ],
+  '请至少选择一个分类。': ['Select at least one category.', 'カテゴリーを 1 つ以上選んでください。'],
+  '请检查页数范围。': ['Check the page range.', 'ページ数の範囲を確認してください。'],
+  '请检查日期。': ['Check the date.', '日付を確認してください。'],
+  应用筛选: ['Apply filters', '適用'],
+  分类: ['Categories', 'カテゴリー'],
+  全选: ['Select all', 'すべて選択'],
+  反选: ['Invert selection', '選択を反転'],
+  将分类用作默认值: ['Use these categories by default', '選択したカテゴリーを既定にする'],
+  右键只选一类: ['Right-click to select just one', '右クリックで 1 つだけ選択'],
+  页数: ['Pages', 'ページ数'],
+  最低评分: ['Min. rating', '最低評価'],
+  忽略站点过滤: ['Ignore site filters', 'サイトのフィルターを無視'],
+  '下次搜索会沿用这些条件。重置后再应用可清除条件，全局屏蔽不受影响。': [
+    'Future searches use these filters. To clear them, choose Reset, then Apply filters. Block rules stay in effect.',
+    '次回の検索にも同じ条件を使います。条件を消すには「リセット」後に「適用」を押します。ブロック設定は変わりません。',
+  ],
+  筛选关注更新: ['Filter watched galleries', 'ウォッチリストの絞り込み'],
+  筛选画廊: ['Gallery filters', 'ギャラリーの絞り込み'],
+  重置: ['Reset', 'リセット'],
+});
 
 const languages = {
   '': '不限语言',
   chinese: '中文',
+  japanese: '日语',
   english: '英语',
   korean: '韩语',
   french: '法语',
@@ -55,29 +118,32 @@ export function filterSummary(r, categories, showSingle = true) {
   const included = categories.filter(([id]) => !(r.exclude & id)).map(([, , title]) => title);
   const skip = Object.keys(overrides)
     .filter((k) => r[k])
-    .map((k) => overrides[k]);
+    .map((k) => t(overrides[k]));
+  const separator = locale() === 'en' ? ', ' : '、';
   return [
     r.exclude &&
       (showSingle || included.length > 1) &&
-      (included.length > 3 ? included.length + ' 个分类' : included.join('、')),
-    r.language && languages[r.language],
-    r.minPages || r.maxPages ? (r.minPages || 1) + '–' + (r.maxPages || '∞') + ' 页' : '',
-    r.minRating && r.minRating + ' 星起',
+      (included.length > 3 ? t('{0} 个分类', included.length) : included.join(separator)),
+    r.language && languages[r.language] && t(languages[r.language]),
+    r.minPages || r.maxPages ? t('{0}–{1} 页', r.minPages || 1, r.maxPages || '∞') : '',
+    r.minRating && t('{0} 星起', r.minRating),
     r.seek,
     ...Object.keys(flags)
       .filter((k) => r[k])
-      .map((k) => flags[k]),
-    skip.length && '忽略站点' + skip.join('、') + '过滤',
+      .map((k) => t(flags[k])),
+    skip.length && t('忽略站点{0}过滤', skip.join(separator)),
   ]
     .filter(Boolean)
     .join(' · ');
 }
 
 export function editGalleryFilters(r, categories, apply) {
-  const keyword = input('关键词或标签', r.query || '', 'search');
+  const keyword = input(t('关键词或标签'), r.query || '', 'search');
   keyword.maxLength = 512;
-  const language = select(languages, r.language || '');
-  language.setAttribute('aria-label', '画廊语言');
+  // 显示名跟随界面切换，提交给站点和写入固定搜索的仍是原语言代码。
+  const choices = Object.fromEntries(Object.entries(languages).map(([id, label]) => [id, t(label)]));
+  const language = select(choices, r.language || '');
+  language.setAttribute('aria-label', t('画廊语言'));
   let mask = r.exclude || 0;
   const picker = h('div', 'category-picker');
   function paint() {
@@ -94,7 +160,7 @@ export function editGalleryFilters(r, categories, apply) {
             picker.children[index].focus();
           },
           selected ? 'active' : 'outline',
-          en
+          locale() === 'zh' ? en : title
         );
         b.setAttribute('aria-pressed', String(selected));
         b.oncontextmenu = (e) => {
@@ -107,19 +173,24 @@ export function editGalleryFilters(r, categories, apply) {
     );
   }
   paint();
-  const min = input('最少页数', r.minPages || '', 'number');
-  const max = input('最多页数', r.maxPages || '', 'number');
+  const min = input(t('最少页数'), r.minPages || '', 'number');
+  const max = input(t('最多页数'), r.maxPages || '', 'number');
+  // 保留完整的无障碍名称；窄输入框中使用短占位符，右侧给数值微调按钮留白。
+  if (locale() !== 'zh') {
+    min.placeholder = t('下限');
+    max.placeholder = t('上限');
+  }
   min.min = max.min = '1';
   const rating = select(
-    { 1: '不限', 2: '2 星以上', 3: '3 星以上', 4: '4 星以上', 5: '5 星' },
+    { 1: t('不限'), 2: t('{0} 星以上', 2), 3: t('{0} 星以上', 3), 4: t('{0} 星以上', 4), 5: t('5 星') },
     r.minRating || 1
   );
-  const seek = input('跳到日期', r.seek || '', 'date');
+  const seek = input(t('跳到日期'), r.seek || '', 'date');
   // 站点对页数范围有额外提示；兼容旧书签，不强行改写用户原有的数字。
   const hint = h(
     'small',
     'muted',
-    '建议最少页数不超过 1000，最多页数至少 10。两者同时填写时，间隔至少 20 页，且下限不超过上限的 80%。'
+    t('建议最少页数不超过 1000，最多页数至少 10。两者同时填写时，间隔至少 20 页，且下限不超过上限的 80%。')
   );
   const pageHint = () => {
     const a = +min.value,
@@ -136,7 +207,7 @@ export function editGalleryFilters(r, categories, apply) {
   const checks = (group) =>
     Object.entries(group).map(([key, label]) => {
       toggles[key] = !!r[key];
-      return check(label, toggles[key], (value) => (toggles[key] = value));
+      return check(t(label), toggles[key], (value) => (toggles[key] = value));
     });
   let save = false;
   const reset = () => {
@@ -150,10 +221,10 @@ export function editGalleryFilters(r, categories, apply) {
   };
   const submit = (e) =>
     attempt(() => {
-      if (mask === 1023) throw Error('请至少选择一个分类。');
+      if (mask === 1023) throw Error(t('请至少选择一个分类。'));
       if (!min.validity.valid || !max.validity.valid || (+max.value && +min.value > +max.value))
-        throw Error('请检查页数范围。');
-      if (!seek.validity.valid) throw Error('请检查日期。');
+        throw Error(t('请检查页数范围。'));
+      if (!seek.validity.valid) throw Error(t('请检查日期。'));
       const next = {
         feed: r.feed,
         query: keyword.value.trim(),
@@ -167,7 +238,7 @@ export function editGalleryFilters(r, categories, apply) {
       };
       apply(snapshot(next), save);
     }, e.currentTarget);
-  const action = btn('应用筛选', 'tick', submit, 'primary');
+  const action = btn(t('应用筛选'), 'tick', submit, 'primary');
   keyword.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.isComposing) action.click();
   };
@@ -178,9 +249,9 @@ export function editGalleryFilters(r, categories, apply) {
     h(
       'div',
       'bar',
-      h('h2', '', '分类'),
+      h('h2', '', t('分类')),
       btn(
-        '全选',
+        t('全选'),
         null,
         () => {
           mask = 0;
@@ -189,7 +260,7 @@ export function editGalleryFilters(r, categories, apply) {
         'link'
       ),
       btn(
-        '反选',
+        t('反选'),
         null,
         () => {
           mask ^= 1023;
@@ -202,19 +273,19 @@ export function editGalleryFilters(r, categories, apply) {
     h(
       'div',
       'bar',
-      check('将分类用作默认值', false, (v) => (save = v)),
-      h('small', 'muted', '右键只选一类')
+      check(t('将分类用作默认值'), false, (v) => (save = v)),
+      h('small', 'muted', t('右键只选一类'))
     ),
-    h('div', 'range-row', row('页数', h('div', 'actions', min, '–', max)), row('最低评分', rating)),
+    h('div', 'range-row', row(t('页数'), h('div', 'actions', min, '–', max)), row(t('最低评分'), rating)),
     hint,
-    h('div', 'range-row', row('跳到日期', seek), h('div', 'actions', ...checks(flags))),
-    h('div', 'override-row', h('h3', '', '忽略站点过滤'), ...checks(overrides)),
-    h('small', 'muted', '下次搜索会沿用这些条件。重置后再应用可清除条件，全局屏蔽不受影响。')
+    h('div', 'range-row', row(t('跳到日期'), seek), h('div', 'actions', ...checks(flags))),
+    h('div', 'override-row', h('h3', '', t('忽略站点过滤')), ...checks(overrides)),
+    h('small', 'muted', t('下次搜索会沿用这些条件。重置后再应用可清除条件，全局屏蔽不受影响。'))
   );
   modal(
-    r.feed === 'watched' ? '筛选关注更新' : '筛选画廊',
+    r.feed === 'watched' ? t('筛选关注更新') : t('筛选画廊'),
     options,
-    [btn('重置', null, reset), action],
+    [btn(t('重置'), null, reset), action],
     true
   );
 }

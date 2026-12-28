@@ -43,10 +43,14 @@ test('高级搜索：E/Ex 的画廊和关注使用相同协议，收藏不带画
 });
 
 // 所有响应均为本地构造，不访问线上画廊或用户资料。
-async function open(t, history = true) {
+async function open(t, history = true, locale = 'zh-CN') {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());
-  const tab = await browser.newPage({ viewport: { width: 1100, height: 768 } });
+  const tab = await browser.newPage({
+    locale,
+    viewport: { width: 1100, height: 768 },
+    deviceScaleFactor: process.env.SEARCH_SHOT ? 2 : 1,
+  });
   const errors = [];
   tab.on('pageerror', (e) => errors.push(e.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -92,7 +96,18 @@ async function open(t, history = true) {
     document.addEventListener('DOMContentLoaded', () => {
       window.chrome.webview.dispatchEvent(
         new MessageEvent('message', {
-          data: { type: 'init', colors: { surface: '#faf9f6' } },
+          data: {
+            type: 'init',
+            language: navigator.language,
+            colors: {
+              surface: '#faf9f6',
+              accent: '#2b627a',
+              ink: '#1e1d1a',
+              soft: '#e3eef3',
+              muted: '#6a655d',
+              line: '#e2ddd2',
+            },
+          },
         })
       );
     });
@@ -111,6 +126,49 @@ async function open(t, history = true) {
     await tab.screenshot({ path: '.work/search14-' + name + '.png' });
   };
   return { tab, click, stored, last, shot };
+}
+
+// 界面语言、作品语言是两个独立设置。即使用户切换界面，检索词及站点参数也不能被翻译。
+for (const [locale, button, heading, apply, language, pages] of [
+  ['zh-CN', '筛选与分区', '筛选画廊', '应用筛选', '日语', '20–60 页'],
+  ['ja-JP', '絞り込み', 'ギャラリーの絞り込み', '適用', '日本語', '20～60 ページ'],
+  ['en-US', 'Filters', 'Gallery filters', 'Apply filters', 'Japanese', '20–60 pages'],
+]) {
+  test(locale + '：筛选窗、窄屏布局及检索参数', async (t) => {
+    const { tab, click, last, stored } = await open(t, true, locale);
+    await click(button, '#toolbar');
+    await tab.getByRole('heading', { name: heading, exact: true }).waitFor();
+    const dialog = tab.locator('dialog');
+    await dialog.locator('input[type="search"]').fill('landscape');
+    await dialog.locator('.query-row select').selectOption({ label: language });
+    // 第 6 和 7 项分别为 Non-H 和 Image Set；文字跟随界面，提交值保持固定。
+    const categories = dialog.locator('.category-picker button');
+    await categories.nth(5).click({ button: 'right' });
+    await categories.nth(6).click();
+    const range = dialog.locator('input[type="number"]');
+    await range.first().fill('20');
+    await range.last().fill('60');
+    await dialog.locator('.range-row select').selectOption('4');
+    await dialog.locator('input[type="date"]').fill('2026-06-15');
+    await dialog.locator('h2').first().click();
+    if (process.env.SEARCH_SHOT) {
+      await tab.waitForTimeout(230);
+      await dialog.screenshot({
+        path: '.work/demo-filters-' + locale.slice(0, 2) + '.png',
+        // 仅记录完整的筛选面板，不让背后的列表文字从圆角露出来。
+        style: '#shell { visibility: hidden }',
+      });
+    }
+    await tab.setViewportSize({ width: 360, height: 580 });
+    assert.ok(await dialog.locator('.gallery-filters').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await click(apply, 'dialog');
+    const params = await last();
+    assert.equal(params.get('f_search'), 'landscape language:"japanese"');
+    assert.equal(params.get('f_cats'), String(1023 ^ 256 ^ 32));
+    assert.equal(params.get('f_srdd'), '4');
+    assert.equal((await stored('filters.home')).language, 'japanese');
+    assert.ok((await tab.locator('.filter-summary').textContent()).includes(pages));
+  });
 }
 
 test('旧快捷搜索、两组同名条件、重命名、侧栏重放与小窗筛选', async (t) => {

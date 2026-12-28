@@ -24,20 +24,85 @@ async function boot(t, opts = {}) {
   await tab.route('**/*', route => {
     const name = new URL(route.request().url()).pathname.slice(1)
     if (name === 'index.html') return route.fulfill({body:shell, contentType:'text/html'})
-    if (['reader.css','style.css','reader.js'].includes(name)) return source(name).then(body =>
+    if (['reader.css','style.css','reader.js','i18n.js'].includes(name)) return source(name).then(body =>
       route.fulfill({body, contentType:name.endsWith('css') ? 'text/css' : 'text/javascript'}))
     return route.abort()
   })
   await tab.goto('https://reader.invalid/index.html')
   await tab.addStyleTag({content:theme})
-  await tab.evaluate(async ({start=1, pages=23, settings={}, fail, slow, timeout}) => {
+  await tab.evaluate(async ({start=1, pages=23, settings={}, fail, slow, timeout, demo=false}) => {
     const {openReader} = await import('./reader.js')
+    const {setLanguage} = await import('./i18n.js')
     const calls = window.calls = {pages:[], loads:[], previews:[], marks:[], opts:[], cancelled:[], urls:0}
     const create = URL.createObjectURL, revoke = URL.revokeObjectURL
     URL.createObjectURL = blob => { calls.urls++; return create(blob) }
     URL.revokeObjectURL = url => { calls.urls--; return revoke(url) }
-    window.stopReading = openReader({
-      root:document.getElementById('reader'), title:'四季旅帖 · 風と森の絵本 <絵>',
+    // 主图与底栏预览使用同一本虚构插画集的相同画面，缩略图不经过 load。
+    // 只由页码决定配色和山脊线，切换语言不会改动书名或画面内容。
+    function landscape(n,thumb) {
+      const canvas = document.createElement('canvas')
+      const height = !demo && n % 2 === 0 ? 825 : 900
+      canvas.width = thumb ? 144 : 600
+      canvas.height = height * canvas.width / 600
+      const c = canvas.getContext('2d')
+      c.scale(canvas.width/600,canvas.height/900)
+      const [sky, sun, deep, ink] = [
+        ['#f6d99e','#ee7648','#38736a','#163a40'],
+        ['#476393','#ffedb5','#264561','#13243a'],
+        ['#eed9b7','#e48359','#ad6455','#552e36'],
+        ['#87bbb8','#fdf5d3','#377384','#153546'],
+        ['#d89987','#fcdf95','#69586c','#232836'],
+        ['#aac9d9','#fff2ce','#5a7f94','#203948'],
+      ][n%6]
+      const grad = c.createLinearGradient(0,0,0,540)
+      grad.addColorStop(0, sky)
+      grad.addColorStop(1, '#f6e3bf')
+      c.fillStyle = grad
+      c.fillRect(0,0,600,900)
+      const x0 = 150 + (n*43)%300, y0 = 215+(n*38)%140
+      c.fillStyle = sun
+      c.beginPath()
+      c.arc(x0,y0,94,0,Math.PI*2)
+      c.fill()
+      let seed=n*299
+      const random=()=>((seed=seed*16807%2147483647)/2147483647)
+      if (n%6===1) {
+        c.fillStyle='#fffce2'
+        for (let j=0; j<130; j++) c.fillRect(random()*600,random()*450,1+random()*2,2)
+      } else {
+        c.strokeStyle=ink
+        c.lineWidth=2.5
+        for (let j=0; j<6; j++) {
+          const x=(x0 <300?350:55)+j*27+random()*12, y=245-j*21+random()*60
+          const r=4+random()*10
+          c.beginPath()
+          c.moveTo(x-r,y-r*.4)
+          c.quadraticCurveTo(x-r,y-r*.4,x,y+r*.3)
+          c.quadraticCurveTo(x+r*.4,y-r*.4,x+r,y-r*.4)
+          c.stroke()
+        }
+      }
+      for (let j=0; j<6; j++) {
+        const ridge=x=>425+j*74+77*Math.sin(x/150+n+j*1.9)+25*Math.cos(x/55+n+j)
+        c.fillStyle=j<3?deep:ink
+        c.globalAlpha=[.3,.45,.65,.55,.78,1][j]
+        c.beginPath()
+        c.moveTo(0,900)
+        for (let x=0;x<=600;x+=2) c.lineTo(x,ridge(x)+random()*4)
+        c.lineTo(600,900)
+        // 把杉林和山脊画进同一路径，避免重复叠色。
+        if (j>=2) for(let x=0;x<=600;x+=3+j) {
+          const y=ridge(x)+7, h=(11+random()*j*j*4)
+          c.moveTo(x-h*.13,y)
+          c.lineTo(x,y-h)
+          c.lineTo(x+h*.13,y)
+        }
+        c.fill()
+      }
+      return new Promise(resolve => canvas.toBlob(resolve))
+    }
+    const readerOptions = {
+      root:document.getElementById('reader'), title:demo?'Mountain Journal':'四季旅帖 · 風と森の絵本 <絵>',
       pages, start, settings, bookmarks:[],
       progress:n => calls.pages.push(n), saveSettings:patch => calls.opts.push(patch),
       toggleBookmark:n => {
@@ -52,26 +117,8 @@ async function boot(t, opts = {}) {
       preview:async (n, {signal}) => {
         calls.previews.push(n)
         signal.throwIfAborted()
-        if (n === 5) return null
-        const canvas = document.createElement('canvas')
-        canvas.width=96
-        canvas.height=128
-        const c=canvas.getContext('2d')
-        c.fillStyle=['#e9d5b0','#adcdd4','#e4bcaa','#a6d5ca'][n%4]
-        c.fillRect(0,0,96,128)
-        c.fillStyle='#fffbef'
-        c.beginPath()
-        c.arc(25 + n%7*6,44,17,0,Math.PI*2)
-        c.fill()
-        for (let j=0;j<3;j++){
-          c.fillStyle=['#71998d','#32746f','#214653'][j]
-          c.beginPath()
-          c.moveTo(0,128)
-          for(let i=0;i<=96;i++) c.lineTo(i,73+j*19+10*Math.sin(i/20+n+j*2))
-          c.lineTo(96,128)
-          c.fill()
-        }
-        return new Promise(resolve => canvas.toBlob(resolve))
+        if (n === 5 && !demo) return null
+        return landscape(n,true)
       },
       load:async (n, {signal, retry, prefetch, onProgress}) => {
         calls.loads.push({n, retry, prefetch})
@@ -82,32 +129,15 @@ async function boot(t, opts = {}) {
           signal.addEventListener('abort', () => { calls.cancelled.push(n); reject(signal.reason) })
         })
         if (fail === n && !retry) throw Error('加载出错 <button>假按钮</button>')
-        const canvas = document.createElement('canvas')
-        canvas.width = 600
-        canvas.height = n % 2 ? 900 : 825
-        const c = canvas.getContext('2d')
-        c.fillStyle = n % 2 ? '#e9d5b0' : '#adcdd4'
-        c.fillRect(0,0,600,900)
-        c.fillStyle = '#1d5060'
-        c.fillRect(48,48,504,105)
-        c.font = 'bold 44px sans-serif'
-        c.fillStyle = '#fff'
-        c.fillText('四季旅帖 · ' + n, 72,116)
-        c.fillStyle = '#dc6742'
-        c.beginPath()
-        c.arc(380,365,130,0,2*Math.PI)
-        c.fill()
-        for (let j=0;j<4;j++) {
-          c.fillStyle = ['#71998d','#32746f','#214653','#13393f'][j]
-          c.beginPath()
-          c.moveTo(0,900)
-          for (let i=0;i<=600;i++) c.lineTo(i, 445 + j*100 + 64*Math.sin(i/120+n+j*2))
-          c.lineTo(600,900)
-          c.fill()
-        }
-        return new Promise(resolve => canvas.toBlob(resolve))
+        return landscape(n,false)
       }
-    })
+    }
+    window.reopen = (lang) => {
+      window.stopReading?.()
+      if(lang) setLanguage(lang)
+      window.stopReading = openReader(readerOptions)
+    }
+    reopen()
   }, opts)
   return tab
 }
@@ -337,4 +367,81 @@ test('预读上限 30 页，只预热附近一组；条漫滚轮反向刹停', a
   })
   await p.waitForTimeout(450)
   assert.ok(await top() <= 1)
+})
+
+test('同一模块切换英、日、中：标题不变、页码不变、窄屏文案和快捷键不溢出', async t => {
+  const p = await boot(t, {pages:10000,start:7234,settings:{preload:0}})
+  await p.setViewportSize({width:320,height:720})
+  const data = [
+    ['en','Open in Asako','Page 7234 of 10000','Page 7234','Reader settings','Bookmark','Match theme'],
+    ['ja','Asako で開く','全 10000 ページ中 7234 ページ目','7234 ページ目','閲覧設定','しおり','テーマに合わせる'],
+    ['zh','用 Asako 看图器打开','第 7234 页，共 10000 页','第 7234 页','阅读设置','书签','跟随主题'],
+  ]
+  for(const [lang,native,progress,alt,settings,mark,theme] of data) {
+    await p.evaluate(value=>reopen(value),lang)
+    await showing(p,7234)
+    assert.equal(await p.locator('.er-title').textContent(),'四季旅帖 · 風と森の絵本 <絵>')
+    assert.equal(await p.locator('[data-r="native"]').getAttribute('aria-label'),native)
+    assert.equal(await p.locator('.er-track').getAttribute('aria-valuetext'),progress)
+    assert.equal(await p.locator('.er-page img').getAttribute('alt'),alt)
+    await p.keyboard.press('b')
+    assert.ok((await p.locator('.er-flash').textContent()).includes('7234'))
+    await call(p,'more')
+    assert.equal(await p.locator('.er-bookmarks button').textContent(),alt)
+    await call(p,'settings')
+    assert.equal(await p.locator('.er-options b').textContent(),settings)
+    assert.equal(await p.locator('[data-r="theme"]').textContent(),theme)
+    assert.ok((await p.locator('.er-keys').textContent()).includes(mark))
+    await shot(p, 'lang-'+lang)
+    assert.ok(await p.locator('.er-total').evaluate(el => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight)+1))
+    assert.deepEqual(await p.evaluate(()=>[...document.querySelectorAll('.er-bar,.er-panel,.er-row,.er-keys,.er-flash')]
+      .filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.className)),[])
+    await p.keyboard.press('Escape')
+    await p.keyboard.press('b')
+  }
+})
+
+test('本地化的超时、重试、加载进度和自动翻屏提示只替换产品文案', async t => {
+  const p = await boot(t, {pages:45,timeout:1,slow:2,settings:{preload:0}})
+  for(const lang of ['en','ja']) {
+    await p.evaluate(value => reopen(value),lang)
+    await p.waitForSelector('.er-error')
+    assert.equal(await p.locator('[data-r="retry"]').textContent(),lang==='en'?'Retry':'再試行')
+    await call(p,'retry')
+    await showing(p,1)
+    await p.keyboard.press('ArrowRight')
+    await p.waitForSelector('.er-loading')
+    assert.equal(await p.locator('.er-loading div').textContent(),lang==='en'?'Loading page 2':'2 ページ目を読み込み中')
+    await p.evaluate(()=>report({received:2097152,total:0,speed:524288}))
+    const desc = await p.locator('.er-loading small').textContent()
+    assert.equal(desc,lang==='en'?'2.00 MB received · 512.0 KB/s':'2.00 MB 受信済み · 512.0 KB/s')
+    await p.evaluate(()=>finishLoading())
+    await showing(p,2)
+    await p.keyboard.press('a')
+    assert.match(await p.locator('.er-flash').textContent(),lang==='en'?/8 seconds.*A/:/8 秒.*A/)
+    await p.keyboard.press('a')
+  }
+})
+
+// 用 READER_SHOTS=1 生成 README 的三个真实界面截图。不同语言共用同一份模拟内容。
+test('三种语言下均可打开双页、底栏和指针预览', async t => {
+  const p = await boot(t, {start:12,pages:35,demo:true,settings:{layout:'double',preload:0}})
+  await p.setViewportSize({width:1280,height:820})
+  for(const lang of ['zh','ja','en']) {
+    await p.evaluate(value=>reopen(value),lang)
+    await showing(p,12)
+    await showing(p,13)
+    await p.keyboard.press('t')
+    await p.waitForSelector('.er-film button[aria-current="page"] img')
+    const bar = await p.locator('.er-track').boundingBox()
+    await p.mouse.move(bar.x+6+(bar.width-12)*30/34,bar.y+9)
+    await p.waitForSelector('.er-peek img')
+    assert.equal(await p.locator('.er-peek span').textContent(),'31 / 35')
+    if (process.env.READER_SHOTS) {
+      await p.waitForFunction(() => [...document.querySelectorAll('.er-film button')].every(b => b.querySelector('img')?.naturalWidth))
+      await p.waitForTimeout(160)
+      await p.screenshot({path:'.work/demo-reader-'+lang+'.png'})
+    }
+    await p.mouse.move(650,420)
+  }
 })

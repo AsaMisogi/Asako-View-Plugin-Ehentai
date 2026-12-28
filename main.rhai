@@ -129,7 +129,7 @@ fn login(m) {
     require_guest(m);
     // 只有直接提交表单才清除游客和失效 Cookie，避免误读上一次失败的响应。
     https_session_clear("forum");
-    // 和 JHenTai 一样只提交一次官方论坛表单。宿主负责表单编码及会话存储，
+    // 只提交一次官方论坛表单。宿主负责表单编码及会话存储，
     // 不预取不需要的 HTML，不跟随跳转重发密码。
     try {
         let response = https_request(with_proxy(#{
@@ -181,7 +181,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.5.1" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.6.0" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)
@@ -929,7 +929,7 @@ fn windows_folders(request) {
             Add-Type -AssemblyName System.Windows.Forms
             [Windows.Forms.Application]::EnableVisualStyles()
             $dialog = [Windows.Forms.FolderBrowserDialog]::new()
-            $dialog.Description = '选择 ASV-Hentai 的下载文件夹。每本书保存到独立子目录。'
+            $dialog.Description = $data.prompt
             $dialog.ShowNewFolderButton = $true
             if ([IO.Directory]::Exists($data.path)) { $dialog.SelectedPath = $data.path }
             $owner = [Windows.Forms.Form]::new()
@@ -1085,10 +1085,25 @@ fn windows_folders(request) {
     local_path(result.stdout)
 }
 
-fn choose_download_dir(root, reset) {
+// 页面只能选择显示语言，不能自定义系统窗口提示、命令或磁盘路径。
+fn folder_prompt(language, single) {
+    if language == "en" {
+        if single { return "Choose a folder for this gallery only. Your default download folder will stay the same."; }
+        return "Choose the default ASV-Hentai download folder. Each gallery gets its own subfolder.";
+    }
+    if language == "ja" {
+        if single { return "この作品だけの保存先を選択してください。既定の保存先は変更されません。"; }
+        return "ASV-Hentai の既定の保存先を選択してください。作品ごとにサブフォルダーを作成します。";
+    }
+    if single { return "为这本书选择保存位置。默认下载文件夹不会改变。"; }
+    "选择 ASV-Hentai 的默认下载文件夹。每本书保存到独立子目录。"
+}
+
+fn choose_download_dir(root, reset, language) {
     let path = "";
     if !reset {
-        path = windows_folders(#{choose: true, root: local_path(root), path: download_dir(root).path});
+        path = windows_folders(#{choose: true, prompt: folder_prompt(language, false),
+            root: local_path(root), path: download_dir(root).path});
         if path == () { return (); }
     }
     fs_mkdir(root);
@@ -1096,9 +1111,10 @@ fn choose_download_dir(root, reset) {
     download_dir(root)
 }
 
-fn choose_book_dir(root, folder) {
+fn choose_book_dir(root, folder, language) {
     if bound(folder) { throw "本书已确定下载位置，不能重复选择"; }
-    let path = windows_folders(#{choose: true, root: local_path(root), path: download_dir(root).path});
+    let path = windows_folders(#{choose: true, prompt: folder_prompt(language, true),
+        root: local_path(root), path: download_dir(root).path});
     if path == () { return (); }
     if bound(folder) { throw "本书已在其他窗口开始下载"; }
     fs_mkdir(folder);
@@ -1135,7 +1151,13 @@ fn prepare_book(root, folder, m, location) {
     let title = if type_of(m.title) == "string" { m.title } else { "" };
     title.truncate(64);
     let parts = m.prefix.split("-");
-    let tag = parts[0].to_upper() + "-" + parts[1] + if m.original { " 原图" } else { " 标准" };
+    // 仅新建时按当前语言命名，后续读取依据绑定记录，切换语言不改名或复制已下载的书。
+    let quality = if m.language == "en" {
+        if m.original { "Original" } else { "Standard" }
+    } else if m.language == "ja" {
+        if m.original { "オリジナル" } else { "標準" }
+    } else if m.original { "原图" } else { "标准" };
+    let tag = parts[0].to_upper() + "-" + parts[1] + " " + quality;
     let request = #{root: local_path(root), path: dir.path, source: local_path(folder),
         count: m.count, title: title, tag: tag};
     if location != () {
@@ -1244,7 +1266,7 @@ fn handle(ctx) {
 
     if m.op == "downloadDir" { return reply(download_dir(root)); }
     if m.op == "chooseDownloadDir" || m.op == "resetDownloadDir" {
-        return reply(choose_download_dir(root, m.op == "resetDownloadDir"));
+        return reply(choose_download_dir(root, m.op == "resetDownloadDir", m.language));
     }
     if m.op == "openDir" && m.prefix == () {
         let dir = download_dir(root);
@@ -1259,7 +1281,7 @@ fn handle(ctx) {
     }
     m.original = m.original == true;
     let source = path_join(book, if m.original { "original" } else { "normal" });
-    if m.op == "chooseBookDir" { return reply(choose_book_dir(root, source)); }
+    if m.op == "chooseBookDir" { return reply(choose_book_dir(root, source, m.language)); }
     let location = binding(source);
     if m.op == "prepareBook" { return reply(prepare_book(root, source, m, location)); }
     let dir = book_dir(source, location);

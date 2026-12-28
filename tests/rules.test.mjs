@@ -1,6 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compileRules, hydrate, missingMetadata, resetMetadata } from '../rules.js';
+import { compileRules, hydrate, missingMetadata, resetMetadata, ruleFields } from '../rules.js';
+import { setLanguage } from '../i18n.js';
+
+test('切换语言仅更新规则说明，不改规则键、原始标签与站点分类名', t => {
+  t.after(() => setLanguage('zh'));
+  const keys = Object.keys(ruleFields);
+  const rules = { blockedTags:'artist:青山', blockedCategories:'image set' };
+  for (const [lang, label, example] of [
+    ['ja', 'カテゴリー', '入力します'],
+    ['en', 'Categories', 'One tag per line'],
+    ['zh', '分类', '每行一个'],
+  ]) {
+    setLanguage(lang);
+    assert.equal(ruleFields.blockedCategories[0], label);
+    assert.ok(ruleFields.blockedTags[1].includes(example));
+    assert.deepEqual(Object.keys(ruleFields), keys);
+    assert.ok(compileRules(rules).gallery({category:'Image Set'}));
+    assert.ok(compileRules(rules).gallery({tags:['artist:青山']}));
+  }
+});
 
 test('全局屏蔽：精确标签区分相近词和命名空间，旧关键词和评论规则互不干扰', () => {
   const options = {

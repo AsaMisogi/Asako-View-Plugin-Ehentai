@@ -1,3 +1,94 @@
+import { translator, locale } from './i18n.js';
+
+// 只翻译界面文案，画廊标题、页码与下载数值始终按来源显示。模块可能在
+// 宿主选择语言前载入，所以这里保留词条，创建阅读器时再生成工具栏和提示。
+const t = translator({
+  单页: ['Single page', '単ページ'],
+  双页: ['Two pages', '見開き'],
+  条漫: ['Continuous', '縦読み'],
+  深色: ['Dark', 'ダーク'],
+  浅色: ['Light', 'ライト'],
+  跟随主题: ['Match theme', 'テーマに合わせる'],
+  '返回书库 (Backspace)': ['Back to library (Backspace)', 'ライブラリに戻る (Backspace)'],
+  '用 Asako 看图器打开': ['Open in Asako', 'Asako で開く'],
+  '底栏缩略图 (T)': ['Toggle thumbnails (T)', 'サムネイル表示の切り替え (T)'],
+  '添加书签 (B)': ['Add bookmark (B)', 'しおりを挟む (B)'],
+  '移除书签 (B)': ['Remove bookmark (B)', 'しおりを外す (B)'],
+  本书书签: ['Bookmarks in this gallery', 'このギャラリーのしおり'],
+  '阅读设置与快捷键 (?)': ['Reader settings and shortcuts (?)', '閲覧設定とショートカット (?)'],
+  '隐藏工具栏 (F)': ['Hide toolbars (F)', 'ツールバーを隠す (F)'],
+  '画布，点击中间切换工具栏': [
+    'Reading area. Click the center to toggle toolbars.',
+    '閲覧エリア。中央をクリックするとツールバーの表示が切り替わります。',
+  ],
+  缩略图导航: ['Page thumbnails', 'ページのサムネイル'],
+  阅读进度: ['Reading progress', '読書の進み具合'],
+  上一页: ['Previous page', '前のページ'],
+  下一页: ['Next page', '次のページ'],
+  '跳到页码 (G)': ['Go to page (G)', 'ページを指定して移動 (G)'],
+  '自动翻屏 (A)': ['Auto-advance (A)', '自動ページ送り (A)'],
+  '暂停自动翻屏 (A)': ['Pause auto-advance (A)', '自動ページ送りを一時停止 (A)'],
+  '缩小 (-)': ['Zoom out (-)', '縮小 (-)'],
+  '放大 (+)': ['Zoom in (+)', '拡大 (+)'],
+  '恢复适应 (0)': ['Reset zoom (0)', 'ズームをリセット (0)'],
+  '适应宽度 (W)': ['Fit to width (W)', '幅に合わせる (W)'],
+  适应窗口: ['Fit to window', 'ウィンドウに合わせる'],
+  实际大小: ['Actual size', '実際のサイズ'],
+  阅读设置: ['Reader settings', '閲覧設定'],
+  画布: ['Canvas', '背景'],
+  从右向左翻页: ['Read right to left', '右から左に読む'],
+  双页时封面单独显示: ['Show cover alone in two-page view', '見開きでは表紙を単独で表示'],
+  '亮度 (%)': ['Brightness (%)', '明るさ (%)'],
+  '翻屏间隔 (秒)': ['Auto-advance (s)', '自動送り間隔（秒）'],
+  条漫间距: ['Page gap (px)', 'ページ間隔 (px)'],
+  预读页数: ['Pages to preload', '先読みページ数'],
+  翻页: ['Turn page', 'ページ送り'],
+  '滚轮 / ← → / 两侧': ['Wheel / ← → / tap either side', 'ホイール / ← → / 画面の両端'],
+  底栏缩略图: ['Thumbnails', 'サムネイル'],
+  显示或隐藏工具栏: ['Toggle toolbars', 'ツールバー表示'],
+  'F / 点击中间': ['F / tap center', 'F / 中央をタップ'],
+  缩放与移动: ['Zoom / pan', 'ズーム / 移動'],
+  'Ctrl + 滚轮 / 拖动': ['Ctrl + wheel / drag', 'Ctrl + ホイール / ドラッグ'],
+  '跳页 · 书签': ['Go to page · Bookmark', 'ページ移動・しおり'],
+  '自动翻屏 / 暂停': ['Auto-advance / pause', '自動送り / 一時停止'],
+  '无边框 · 返回': ['Borderless · Back', '枠なし表示・戻る'],
+  '第 {0} 页': ['Page {0}', '{0} ページ目'],
+  '第 {0} 页，共 {1} 页': ['Page {0} of {1}', '全 {1} ページ中 {0} ページ目'],
+  '{0}–{1} 页': ['Pages {0}–{1}', '{0}～{1} ページ'],
+  '已等待 60 秒，没有收到新数据。请检查连接后重试。': [
+    'No data received for 60 seconds. Check your connection and try again.',
+    '60 秒間データを受信できませんでした。接続を確認して再試行してください。',
+  ],
+  '图片加载超时，请重试。': [
+    'The image took too long to load. Try again.',
+    '画像の読み込みがタイムアウトしました。もう一度お試しください。',
+  ],
+  未能读取图片: ['Could not read the image.', '画像を読み込めませんでした。'],
+  '已收 {0} MB': ['{0} MB received', '{0} MB 受信済み'],
+  '正在加载第 {0} 页': ['Loading page {0}', '{0} ページ目を読み込み中'],
+  '当前画面：第 {0} 页': ['Still showing page {0}', '表示中：{0} ページ目'],
+  '当前画面：第 {0}–{1} 页': ['Still showing pages {0}–{1}', '表示中：{0}～{1} ページ'],
+  '第 {0} 页暂时无法显示': ['Could not display page {0}', '{0} ページ目を表示できません'],
+  重试: ['Retry', '再試行'],
+  '图片损坏或格式不支持，请重新加载。': [
+    'This image is damaged or in an unsupported format. Try reloading it.',
+    '画像が破損しているか、非対応の形式です。再読み込みしてください。',
+  ],
+  已是第一页: ['Already on the first page', '最初のページです'],
+  已是最后一页: ['Already on the last page', '最後のページです'],
+  '第 {0} 页 · 已添加书签': ['Page {0} bookmarked', '{0} ページ目にしおりを挟みました'],
+  '第 {0} 页 · 已移除书签': ['Removed bookmark from page {0}', '{0} ページ目のしおりを外しました'],
+  '点书签图标，记住当前页。': [
+    'Click the bookmark icon to save this page.',
+    'しおりのアイコンをクリックすると、今のページにしおりを挟めます。',
+  ],
+  '每 {0} 秒翻屏 · 按 A 暂停': [
+    'Advancing every {0} seconds · Press A to pause',
+    '{0} 秒ごとに自動送り · A で一時停止',
+  ],
+  已读到最后一页: ['End of gallery', '最後のページまで読みました'],
+});
+
 // 即开阅读模式：只解析眼前的页面，交给 Asako 原生看图器的操作由调用方处理。
 // 页码、书签和 load() 全部从 1 开始；图片本身与站点登录状态无关，只收 Blob。
 const icons = {
@@ -10,6 +101,9 @@ const icons = {
   next: 'm10 6 6 6-6 6',
   more: 'm6 9 6 6 6-6',
   thumbStrip: 'M2 5h20v14H2ZM2 14h20M7 14v5m5-5v5m5-5v5',
+  single: 'M5 3h14v18H5Z',
+  double: 'M2 5h20v14H2ZM12 5v14',
+  strip: 'M5 2h14v8H5ZM5 14h14v8H5Z',
   auto: 'M7 4l12 8-12 8Z',
   pause: 'M8 5v14M16 5v14',
   plus: 'M5 12h14M12 5v14',
@@ -22,7 +116,8 @@ const icons = {
 function icon(id) {
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[id]}"></path></svg>`;
 }
-function button(id, label, content = icon(id)) {
+function button(id, key, content = icon(id)) {
+  const label = t(key);
   return `<button type="button" data-r="${id}" aria-label="${label}" title="${label}">${content}</button>`;
 }
 const layouts = [
@@ -36,14 +131,14 @@ const papers = [
   ['theme', '跟随主题'],
 ];
 const segment = (options) =>
-  `<div class="er-segment">${options.map(([id, s]) => button(id, s, s)).join('')}</div>`;
-const controls = `
+  `<div class="er-segment">${options.map(([id, s]) => button(id, s, icons[id] ? icon(id) + '<span>' + t(s) + '</span>' : t(s))).join('')}</div>`;
+const controls = () => `
   <div class="er-bar er-top">
     ${button('back', '返回书库 (Backspace)')}
     <span class="er-title"></span>
     ${segment(layouts)}
     <span class="er-line"></span>
-    ${button('native', '用 Asako 看图器打开', icon('native') + '<span>用 Asako 看图器打开</span>')}
+    ${button('native', '用 Asako 看图器打开', icon('native') + '<span>' + t('用 Asako 看图器打开') + '</span>')}
     ${button('thumbStrip', '底栏缩略图 (T)')}
     ${button('mark', '添加书签 (B)')}
     ${button('more', '本书书签')}
@@ -52,19 +147,19 @@ const controls = `
   </div>
   <div class="er-viewport">
     <div class="er-hold" aria-hidden="true"></div>
-    <div class="er-screen" tabindex="0" role="region" aria-label="画布，点击中间切换工具栏">
+    <div class="er-screen" tabindex="0" role="region" aria-label="${t('画布，点击中间切换工具栏')}">
       <div class="er-stage"></div>
     </div>
   </div>
   <div class="er-bottom">
-    <div class="er-film" role="navigation" aria-label="缩略图导航" hidden><div></div></div>
+    <div class="er-film" role="navigation" aria-label="${t('缩略图导航')}" hidden><div></div></div>
     <div class="er-peek" role="tooltip" hidden><span></span></div>
-    <input class="er-track" type="range" min="1" aria-label="阅读进度">
+    <input class="er-track" type="range" min="1" aria-label="${t('阅读进度')}">
     <div class="er-bar">
       <div class="er-nav">
         ${button('prev', '上一页')}
         <label class="er-number">
-          <input type="text" aria-label="跳到页码 (G)" inputmode="numeric" maxlength="5" autocomplete="off">
+          <input type="text" aria-label="${t('跳到页码 (G)')}" inputmode="numeric" maxlength="5" autocomplete="off">
           <span class="er-total"></span>
         </label>
         ${button('next', '下一页')}
@@ -81,26 +176,26 @@ const controls = `
     </div>
   </div>
   <div class="er-panel er-bookmarks" hidden>
-    <b>本书书签</b>
+    <b>${t('本书书签')}</b>
     <div></div>
   </div>
   <div class="er-panel er-options" hidden>
-    <b>阅读设置</b>
-    <div class="er-row">画布 ${segment(papers)}</div>
-    <label class="er-row">从右向左翻页<input type="checkbox" data-r="rtl"></label>
-    <label class="er-row">双页时封面单独显示<input type="checkbox" data-r="soloCover"></label>
-    <label class="er-row">亮度 (%)<input type="range" min="40" max="100" data-r="brightness"><output></output></label>
-    <label class="er-row">翻屏间隔 (秒)<input type="range" min="3" max="45" data-r="readSeconds"><output></output></label>
-    <label class="er-row">条漫间距<input type="range" min="0" max="32" data-r="gap"><output></output></label>
-    <label class="er-row">预读页数<input type="range" min="0" max="30" data-r="preload"><output></output></label>
+    <b>${t('阅读设置')}</b>
+    <div class="er-row">${t('画布')} ${segment(papers)}</div>
+    <label class="er-row">${t('从右向左翻页')}<input type="checkbox" data-r="rtl"></label>
+    <label class="er-row">${t('双页时封面单独显示')}<input type="checkbox" data-r="soloCover"></label>
+    <label class="er-row">${t('亮度 (%)')}<input type="range" min="40" max="100" data-r="brightness"><output></output></label>
+    <label class="er-row">${t('翻屏间隔 (秒)')}<input type="range" min="3" max="45" data-r="readSeconds"><output></output></label>
+    <label class="er-row">${t('条漫间距')}<input type="range" min="0" max="32" data-r="gap"><output></output></label>
+    <label class="er-row">${t('预读页数')}<input type="range" min="0" max="30" data-r="preload"><output></output></label>
     <div class="er-keys">
-      <span>翻页</span><span>滚轮 / ← → / 两侧</span>
-      <span>底栏缩略图</span><span>T</span>
-      <span>显示或隐藏工具栏</span><span>F / 点击中间</span>
-      <span>缩放与移动</span><span>Ctrl + 滚轮 / 拖动</span>
-      <span>跳页 · 书签</span><span>G · B</span>
-      <span>自动翻屏 / 暂停</span><span>A</span>
-      <span>无边框 · 返回</span><span>F10 · Backspace</span>
+      <div><span>${t('翻页')}</span><span>${t('滚轮 / ← → / 两侧')}</span></div>
+      <div><span>${t('底栏缩略图')}</span><span>T</span></div>
+      <div><span>${t('显示或隐藏工具栏')}</span><span>${t('F / 点击中间')}</span></div>
+      <div><span>${t('缩放与移动')}</span><span>${t('Ctrl + 滚轮 / 拖动')}</span></div>
+      <div><span>${t('跳页 · 书签')}</span><span>G · B</span></div>
+      <div><span>${t('自动翻屏 / 暂停')}</span><span>A</span></div>
+      <div><span>${t('无边框 · 返回')}</span><span>F10 · Backspace</span></div>
     </div>
   </div>
   <div role="status" class="er-flash" hidden></div>`;
@@ -242,7 +337,7 @@ function thumbnailRail({ find, on, active, pages, opt, slider, getThumbnail }) {
         node = document.createElement('button');
         node.type = 'button';
         node.dataset.jump = n;
-        node.title = `第 ${n} 页`;
+        node.title = t('第 {0} 页', n);
         node.setAttribute('aria-label', node.title);
         const caption = document.createElement('span');
         caption.textContent = n;
@@ -349,7 +444,8 @@ export function openReader({
   const on = (el, name, fn, opts = {}) => el.addEventListener(name, fn, { ...opts, signal: lifetime.signal });
   const view = document.createElement('div');
   view.className = 'er-reader';
-  view.innerHTML = controls; // 模板只包含本文件内的常量；画廊标题和错误一律用 textContent。
+  view.lang = locale();
+  view.innerHTML = controls(); // 模板只包含本文件内的常量；画廊标题和错误一律用 textContent。
   root.replaceChildren(view);
   const find = (selector) => view.querySelector(selector);
   const ctl = Object.fromEntries([...view.querySelectorAll('[data-r]')].map((el) => [el.dataset.r, el]));
@@ -450,7 +546,7 @@ export function openReader({
       record.stall = setTimeout(() => {
         record.pending = false;
         if (record.prefetch) record.skipped = true;
-        else record.error = '已等待 60 秒，没有收到新数据。请检查连接后重试。';
+        else record.error = t('已等待 60 秒，没有收到新数据。请检查连接后重试。');
         controller.abort();
         schedule();
       }, 60000);
@@ -482,8 +578,8 @@ export function openReader({
         if (record.prefetch) record.skipped = true;
         else
           record.error = /timeout|timed out/i.test(error?.message)
-            ? '图片加载超时，请重试。'
-            : error?.message || '未能读取图片';
+            ? t('图片加载超时，请重试。')
+            : error?.message || t('未能读取图片');
       } finally {
         clearTimeout(record.stall);
       }
@@ -502,7 +598,7 @@ export function openReader({
     const pct = status.querySelector('strong');
     if (received == null) return;
     const mb = (bytes) => (bytes / MiB).toFixed(2);
-    let line = `已收 ${mb(received)} MB`;
+    let line = t('已收 {0} MB', mb(received));
     if (total > 0) {
       meter.value = clamp(received / total, 0, 1);
       pct.textContent = Math.floor(meter.value * 100) + '%';
@@ -521,9 +617,13 @@ export function openReader({
     node.className = 'er-page';
     node.dataset.page = n;
     if (!record.decoded) {
-      node.innerHTML = `<div class="er-loading" role="status"><div>正在加载第 ${n} 页<strong></strong></div><progress max="1"></progress><small></small></div>`;
+      const loading = t('正在加载第 {0} 页', n);
+      node.innerHTML = `<div class="er-loading" role="status"><div>${loading}<strong></strong></div><progress aria-label="${loading}" max="1"></progress><small></small></div>`;
       if (held.length)
-        node.querySelector('small').textContent = `当前画面：第 ${held.map((x) => x.n).join('–')} 页`;
+        node.querySelector('small').textContent =
+          held.length === 1
+            ? t('当前画面：第 {0} 页', held[0].n)
+            : t('当前画面：第 {0}–{1} 页', held[0].n, held[1].n);
     }
     record.node = node;
     if (record.decoded) reveal(record);
@@ -539,11 +639,11 @@ export function openReader({
     if (error) {
       if (!node || node.classList.contains('er-error')) return;
       node.classList.add('er-error');
-      node.innerHTML = `<div>第 ${n} 页暂时无法显示<p></p>${button('retry', '重试', icon('retry') + '重试')}</div>`;
+      node.innerHTML = `<div role="alert">${t('第 {0} 页暂时无法显示', n)}<p></p>${button('retry', '重试', icon('retry') + t('重试'))}</div>`;
       node.querySelector('p').textContent = error;
     } else if (blob && !record.url) {
       const img = (record.image = new Image());
-      img.alt = `第 ${n} 页`;
+      img.alt = t('第 {0} 页', n);
       img.draggable = false;
       img.decoding = 'async';
       img.src = record.url = URL.createObjectURL(blob);
@@ -567,7 +667,7 @@ export function openReader({
         },
         () => {
           if (record.image !== img) return;
-          record.error = '图片损坏或格式不支持，请重新加载。';
+          record.error = t('图片损坏或格式不支持，请重新加载。');
           paint(n, record);
           schedule();
         }
@@ -805,7 +905,7 @@ export function openReader({
   function preview(n) {
     if (document.activeElement !== field) field.value = String(n);
     slider.value = String(n);
-    slider.setAttribute('aria-valuetext', `第 ${n} 页，共 ${pages} 页`);
+    slider.setAttribute('aria-valuetext', t('第 {0} 页，共 {1} 页', n, pages));
     slider.style.setProperty('--er-percent', ((n - 1) / Math.max(1, pages - 1)) * 100 + '%');
   }
   const press = (id, state) => ctl[id].setAttribute('aria-pressed', String(state));
@@ -815,7 +915,7 @@ export function openReader({
     const range = spread(page, pages, opt);
     if (!scrubbing) preview(page);
     const d = sizes.get(page);
-    const pair = range.length > 1 ? `${range[0]}–${range[1]} 页   ` : '';
+    const pair = range.length > 1 ? t('{0}–{1} 页', range[0], range[1]) + '   ' : '';
     info.textContent = pair + (d ? `${d.w} × ${d.h}` : '');
     ctl.prev.disabled = range[0] <= 1;
     ctl.next.disabled = range.at(-1) >= pages;
@@ -824,7 +924,7 @@ export function openReader({
     ctl.plus.disabled = targetZoom >= 8;
     for (const id of ['width', 'contain', 'actual']) press(id, opt.fit === id && zoom === 1);
     press('mark', marked.has(page));
-    const label = marked.has(page) ? '移除书签 (B)' : '添加书签 (B)';
+    const label = marked.has(page) ? t('移除书签 (B)') : t('添加书签 (B)');
     ctl.mark.setAttribute('aria-label', label);
     ctl.mark.title = label;
     if (lastPage !== page) {
@@ -869,17 +969,18 @@ export function openReader({
     const target =
       first + direction * steps * (double ? 2 : 1) - (solo && first === 1 && direction > 0 ? 1 : 0);
     const next = spread(clamp(target, 1, pages), pages, opt)[0];
-    if (next === first) return say(direction < 0 ? '已是第一页' : '已是最后一页');
+    if (next === first) return say(direction < 0 ? t('已是第一页') : t('已是最后一页'));
     go(next);
   }
   function mark() {
     const saved = toggleBookmark(page);
     if (saved) marked.add(page);
     else marked.delete(page);
-    say(`第 ${page} 页 · ${saved ? '已添加书签' : '已移除书签'}`);
+    say(saved ? t('第 {0} 页 · 已添加书签', page) : t('第 {0} 页 · 已移除书签', page));
     updateBar();
   }
   function popup(panel) {
+    if (panel) flash.hidden = true;
     for (const [id, node] of [
       ['settings', options],
       ['more', marks],
@@ -889,10 +990,10 @@ export function openReader({
     }
     if (!marks.hidden) {
       const list = marks.querySelector('div');
-      list.textContent = marked.size ? '' : '点书签图标，记住当前页。';
+      list.textContent = marked.size ? '' : t('点书签图标，记住当前页。');
       for (const n of [...marked].sort((a, b) => a - b)) {
         const btn = document.createElement('button');
-        btn.textContent = `第 ${n} 页`;
+        btn.textContent = t('第 {0} 页', n);
         btn.dataset.jump = n;
         if (n === page) btn.setAttribute('aria-current', 'page');
         list.append(btn);
@@ -952,10 +1053,10 @@ export function openReader({
     autoTimer = null;
     press('auto', auto);
     ctl.auto.innerHTML = icon(auto ? 'pause' : 'auto');
-    ctl.auto.title = auto ? '暂停自动翻屏 (A)' : '自动翻屏 (A)';
+    ctl.auto.title = auto ? t('暂停自动翻屏 (A)') : t('自动翻屏 (A)');
     ctl.auto.setAttribute('aria-label', ctl.auto.title);
     if (auto) {
-      say(`每 ${opt.readSeconds} 秒翻屏 · 按 A 暂停`);
+      say(t('每 {0} 秒翻屏 · 按 A 暂停', opt.readSeconds));
       planAuto();
     }
   }
@@ -974,7 +1075,7 @@ export function openReader({
       else if (!strip() && spread(page, pages, opt).at(-1) < pages) turn(1);
       else {
         setAuto(false);
-        say('已读到最后一页');
+        say(t('已读到最后一页'));
       }
     }, opt.readSeconds * 1000);
   }

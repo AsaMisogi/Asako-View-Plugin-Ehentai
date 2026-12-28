@@ -131,7 +131,7 @@ test('1.5 结构化错误区分人工验证与图片配额，旧协议仍用登�
 test('原生入口：整本与分段后台同步实际页码；旧版、临时 Cookie 和优先原图保留分段', async t => {
   const browser = await chromium.launch({channel:'msedge',headless:true});
   t.after(()=>browser.close());
-  const tab = await browser.newPage({viewport:{width:390,height:710}});
+  const tab = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:710}});
   tab.setDefaultTimeout(4500);
   const errors = [];
   tab.on('pageerror',e=>errors.push(e.message));

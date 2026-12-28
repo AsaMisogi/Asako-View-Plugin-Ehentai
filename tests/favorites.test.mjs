@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from '../.work/node_modules/jsdom/lib/api.js';
 import { Site, favoriteOrderURL, feedURL } from '../site.js';
+import { setLanguage } from '../i18n.js';
 
 // 合成书目、内存历史与注入的站点响应，全程不访问账号或真实站点。
 const { window } = new JSDOM('<dialog id="dialog"></dialog>', { url: 'https://test.invalid/' });
@@ -29,6 +30,29 @@ const controls = (r) => {
   favoriteTools(r, tools, {});
   return tools;
 };
+
+test('切换语言后按当前语言绘制排序和说明，账号自定名称、原始顺序与阅读日期不变', (t) => {
+  t.after(() => setLanguage('zh'));
+  const r = route({ items: [book(1), book(2)], favoriteOrder: 'posted', next: 'more', pagesLoaded: 2 });
+  r.data.favNames = ['收藏日期'];
+  patchBook(book(2), { seen: 5 });
+  sort('seen', true);
+  for (const [language, active, direction, label, note, folder] of [
+    ['en', 'Last read', 'Ascending', 'Read ', 'Sorting only the 2 merged pages', 'Folder 1'],
+    ['ja', '閲覧日', '昇順', '閲覧 ', '結合した 2 ページのみ並べ替え', 'フォルダー 1'],
+    ['zh', '阅读日期', '升序', '阅读 ', '仅对已合并的 2 页排序', '收藏夹 1'],
+  ]) {
+    setLanguage(language);
+    const tools = controls(r);
+    assert.equal(tools.querySelector('.active').textContent, active);
+    assert.equal(tools.querySelector('.asc').textContent, direction);
+    assert.ok(tools.querySelector('.favorite-scope').textContent.includes(note));
+    assert.equal(tools.querySelector('option[value=f0]').textContent, '收藏日期');
+    assert.equal(tools.querySelector('option[value=f1]').textContent, folder);
+    assert.ok(favoriteDate(book(2), record(book(2))).startsWith(label));
+    assert.deepEqual(ids(favoriteItems(r)), [2, 1]);
+  }
+});
 
 test('站点排序读取选择器，收藏卡片只提供发布日期；查询、0 号分组与复合游标跨页保留', async () => {
   const page = `

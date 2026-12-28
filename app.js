@@ -1,3 +1,5 @@
+import { setLanguage, htmlLocale } from './i18n.js';
+import { tr } from './messages.js';
 import { parseGalleryURL, galleryURL } from './site.js';
 import { filters, filterSummary, snapshot, sameSearch, editGalleryFilters } from './search.js';
 import { openReader } from './reader.js';
@@ -44,6 +46,7 @@ import {
   empty,
   toast,
   errorText,
+  errorReason,
   attempt,
   problem,
   dismiss,
@@ -57,36 +60,48 @@ const shell = $('#shell'),
   bar = $('#toolbar'),
   reader = $('#reader');
 const names = { eh: 'E-Hentai', ex: 'ExHentai' };
-const feeds = {
-  home: ['最新发布', 'home'],
-  popular: ['热门', 'fire'],
-  toplist: ['排行榜', 'rank'],
-  watched: ['关注更新', 'watch'],
-  favorites: ['云端收藏', 'heart'],
-  shelf: ['旧版收藏记录', 'history'],
-  history: ['阅读历史', 'history'],
-  marks: ['书签', 'mark'],
-  downloads: ['下载管理', 'down'],
-  tags: ['关注标签', 'tag'],
-};
-const categories = [
-  [2, 'Doujinshi', '同人志'],
-  [4, 'Manga', '漫画'],
-  [8, 'Artist CG', '画师 CG'],
-  [16, 'Game CG', '游戏 CG'],
-  [512, 'Western', '西方'],
-  [256, 'Non-H', '非成人'],
-  [32, 'Image Set', '图集'],
-  [64, 'Cosplay', '角色扮演'],
-  [128, 'Asian Porn', '亚洲真人'],
-  [1, 'Misc', '其他'],
-];
+const pageCount = (n) => (n === 1 ? tr('1 页') : tr('{0} 页', n));
+// 只在初始化和切换语言时重建标题。路由、搜索掩码和站点分类键始终不变。
+let feeds, categories;
+let languagePending = false;
+function localize() {
+  languagePending = false;
+  setLanguage(prefs.uiLanguage);
+  feeds = {
+    home: [tr('最新发布'), 'home'],
+    popular: [tr('热门'), 'fire'],
+    toplist: [tr('排行榜'), 'rank'],
+    watched: [tr('关注更新'), 'watch'],
+    favorites: [tr('云端收藏'), 'heart'],
+    shelf: [tr('旧版收藏记录'), 'history'],
+    history: [tr('阅读历史'), 'history'],
+    marks: [tr('书签'), 'mark'],
+    downloads: [tr('下载管理'), 'down'],
+    tags: [tr('关注标签'), 'tag'],
+  };
+  categories = [
+    [2, 'Doujinshi', tr('同人志')],
+    [4, 'Manga', tr('漫画')],
+    [8, 'Artist CG', tr('画师 CG')],
+    [16, 'Game CG', tr('游戏 CG')],
+    [512, 'Western', tr('西方')],
+    [256, 'Non-H', tr('非成人')],
+    [32, 'Image Set', tr('图集')],
+    [64, 'Cosplay', tr('角色扮演')],
+    [128, 'Asian Porn', tr('亚洲真人')],
+    [1, 'Misc', tr('其他')],
+  ];
+}
 const category = (value) =>
   categories.find(([, en]) => en.toLowerCase() === value?.toLowerCase())?.[2] || value;
 const lang = (value) =>
-  ({ chinese: '中文', english: '英语', japanese: '日语', korean: '韩语', spanish: '西班牙语' })[
-    value?.toLowerCase()
-  ] || value;
+  ({
+    chinese: tr('中文'),
+    english: tr('英语'),
+    japanese: tr('日语'),
+    korean: tr('韩语'),
+    spanish: tr('西班牙语'),
+  })[value?.toLowerCase()] || value;
 const local = (feed) => ['shelf', 'history', 'marks', 'downloads'].includes(feed);
 const current = () => prefs.site;
 const path = (feed) => ({ feed, site: current(), exclude: prefs.exclude });
@@ -130,7 +145,7 @@ function changeSite(site) {
 function siteButtons() {
   const picker = h('div', 'site-selector');
   picker.setAttribute('role', 'group');
-  picker.setAttribute('aria-label', '画廊站点');
+  picker.setAttribute('aria-label', tr('画廊站点'));
   for (const [code, label] of Object.entries(names)) {
     const active = code === current();
     const button = btn(
@@ -142,7 +157,7 @@ function siteButtons() {
         changeSite(code);
       },
       active ? 'active' : '',
-      '切换到 ' + label,
+      tr('切换到 {0}', label),
     );
     button.setAttribute('aria-pressed', String(active));
     picker.append(button);
@@ -164,7 +179,7 @@ function navigation() {
     null,
     () => {
       modal(
-        '选择站点',
+        tr('选择站点'),
         h(
           'div',
           'stack',
@@ -179,13 +194,13 @@ function navigation() {
               'option',
             ),
           ),
-          h('p', 'muted', 'ExHentai 仅对有访问权限的账号开放。'),
+          h('p', 'muted', tr('ExHentai 仅对有访问权限的账号开放。')),
         ),
-        [btn('账号设置', 'user', account)],
+        [btn(tr('账号设置'), 'user', account)],
       );
     },
     'switch',
-    '切换 E / Ex 站点',
+    tr('切换 E / Ex 站点'),
   );
   site.replaceChildren(brand(), icon('caret', 16));
   const list = h('div', 'rail-items');
@@ -201,20 +216,20 @@ function navigation() {
       list.append(b);
     });
   add(['home', 'popular', 'toplist', 'watched', 'favorites']);
-  list.append(h('p', 'section-label', '我的书架'));
+  list.append(h('p', 'section-label', tr('我的书架')));
   add(['history', 'marks', 'downloads', 'tags']);
   list.append(
-    btn('搜索历史', 'search', () => searchHub()),
-    btn('标签收藏', 'pin', () => searchHub('tags')),
-    btn('全局屏蔽', 'blind', blockPanel),
+    btn(tr('搜索历史'), 'search', () => searchHub()),
+    btn(tr('标签收藏'), 'pin', () => searchHub('tags')),
+    btn(tr('全局屏蔽'), 'blind', blockPanel),
   );
   const shortcuts = stored();
   list.append(
     h(
       'div',
       'section-label quick-header',
-      '快捷搜索',
-      btn('管理', null, () => searchHub('quick'), 'link', '管理快捷搜索'),
+      tr('快捷搜索'),
+      btn(tr('管理'), null, () => searchHub('quick'), 'link', tr('管理快捷搜索')),
     ),
     ...shortcuts.map((s) => {
       const b = btn('', s.tag ? 'tag' : 'pin', () => runShortcut(s), 'shortcut', shortcutTitle(s));
@@ -230,8 +245,14 @@ function navigation() {
     h(
       'div',
       'rail-footer',
-      btn(me.loggedIn ? '已登录' : '登录', 'user', account, '', me.loggedIn ? '管理账号' : '登录'),
-      btn('', 'settings', settings, '', '设置'),
+      btn(
+        me.loggedIn ? tr('已登录') : tr('登录'),
+        'user',
+        account,
+        '',
+        me.loggedIn ? tr('管理账号') : tr('登录'),
+      ),
+      btn('', 'settings', settings, '', tr('设置')),
     ),
   );
 }
@@ -249,9 +270,9 @@ const forget = (q) =>
     'search',
     recent().filter((s) => s !== q),
   );
-const shortcutTitle = (s) => s.name || s.tag || s.query || filterSummary(s, categories) || '全部画廊';
+const shortcutTitle = (s) => s.name || s.tag || s.query || filterSummary(s, categories) || tr('全部画廊');
 const shortcutDetail = (s) =>
-  text(s.name && (s.tag || s.query), s.feed === 'watched' && '关注更新', filterSummary(s, categories));
+  text(s.name && (s.tag || s.query), s.feed === 'watched' && tr('关注更新'), filterSummary(s, categories));
 function submitSearch(r) {
   closeSuggestions();
   const item = parseGalleryURL(r.query);
@@ -287,13 +308,13 @@ function updateShortcuts(items) {
 function pinButton(r) {
   const fixed = pinned(r);
   return btn(
-    fixed ? '取消固定' : '固定搜索',
+    fixed ? tr('取消固定') : tr('固定搜索'),
     'pin',
     () => {
       const list = stored().filter((s) => !sameSearch(s, r));
       if (!fixed) list.unshift(snapshot(r));
       updateShortcuts(list);
-      toast(fixed ? '已取消固定' : '已保存到快捷搜索');
+      toast(fixed ? tr('已取消固定') : tr('已保存到快捷搜索'));
     },
     'outline pin-search',
   );
@@ -304,12 +325,12 @@ function toggleSavedTag(tag) {
   const list = stored().filter((s) => !sameSearch(s, { tag }));
   if (added) list.unshift({ tag, query: toTag(tag) });
   updateShortcuts(list);
-  toast(added ? '已加入标签收藏' : '已取消收藏标签');
+  toast(added ? tr('已加入标签收藏') : tr('已取消收藏标签'));
 }
 function searchHub(tab = 'history') {
   closeSuggestions();
   shell.classList.remove('expanded');
-  const labels = { history: '搜索历史', quick: '快捷搜索', tags: '标签收藏' };
+  const labels = { history: tr('搜索历史'), quick: tr('快捷搜索'), tags: tr('标签收藏') };
   const tabs = h(
     'div',
     'tabs',
@@ -331,10 +352,10 @@ function searchHub(tab = 'history') {
       forget(s.query);
       return again();
     }
-    modal(tags ? '取消收藏标签？' : '删除快捷搜索？', h('p', 'muted', shortcutTitle(s)), [
-      btn('取消', null, again),
+    modal(tags ? tr('取消收藏标签？') : tr('删除快捷搜索？'), h('p', 'muted', shortcutTitle(s)), [
+      btn(tr('取消'), null, again),
       btn(
-        '删除',
+        tr('删除'),
         null,
         () => {
           updateShortcuts(stored().filter((x) => !sameSearch(x, s)));
@@ -345,14 +366,14 @@ function searchHub(tab = 'history') {
     ]);
   };
   const rename = (s) => {
-    const field = input('显示名称', shortcutTitle(s));
+    const field = input(tr('显示名称'), shortcutTitle(s));
     field.maxLength = 80;
     const save = btn(
-      '保存',
+      tr('保存'),
       'tick',
       () => {
         const name = field.value.trim();
-        if (!name) return problem('请输入名称。');
+        if (!name) return problem(tr('请输入名称。'));
         updateShortcuts(stored().map((x) => (sameSearch(x, s) ? { ...x, name } : x)));
         again();
       },
@@ -362,9 +383,9 @@ function searchHub(tab = 'history') {
       if (e.key === 'Enter' && !e.isComposing) save.click();
     };
     modal(
-      '重命名',
+      tr('重命名'),
       h('div', 'stack', field, h('small', 'muted', s.tag || s.query || filterSummary(s, categories))),
-      [btn('取消', null, again), save],
+      [btn(tr('取消'), null, again), save],
     );
     field.select();
   };
@@ -402,7 +423,7 @@ function searchHub(tab = 'history') {
         'hub-item',
         open,
         (history || tags) &&
-          btn('', tags ? 'add' : 'arrow', () => fill(s), '', tags ? '追加到搜索框' : '填入搜索框'),
+          btn('', tags ? 'add' : 'arrow', () => fill(s), '', tags ? tr('追加到搜索框') : tr('填入搜索框')),
         !history &&
           btn(
             '',
@@ -412,10 +433,10 @@ function searchHub(tab = 'history') {
               searchHub(tab);
             },
             '',
-            '移到顶部',
+            tr('移到顶部'),
           ),
-        !history && btn('重命名', null, () => rename(s), 'link'),
-        btn('', history ? 'close' : 'trash', () => remove(s), '', history ? '删除此记录' : '删除'),
+        !history && btn(tr('重命名'), null, () => rename(s), 'link'),
+        btn('', history ? 'close' : 'trash', () => remove(s), '', history ? tr('删除此记录') : tr('删除')),
       ),
     );
   }
@@ -426,24 +447,24 @@ function searchHub(tab = 'history') {
         'muted hub-empty',
         history
           ? prefs.history
-            ? '暂无搜索历史'
-            : '已关闭历史记录，旧记录不会在这里显示。'
+            ? tr('暂无搜索历史')
+            : tr('已关闭历史记录，旧记录不会在这里显示。')
           : tags
-            ? '在详情页点击标签，选择收藏，就能在这里再次搜索。'
-            : '搜索或筛选画廊后，点击「固定搜索」保存当前条件。',
+            ? tr('在详情页点击标签，选择收藏，就能在这里再次搜索。')
+            : tr('搜索或筛选画廊后，点击「固定搜索」保存当前条件。'),
       ),
     );
   const footer = [];
   if (history && get('search', []).length)
     footer.push(
       btn(
-        '清空搜索历史',
+        tr('清空搜索历史'),
         'trash',
         () => {
-          modal('清空搜索历史？', h('p', 'muted', '阅读历史、快捷搜索和标签收藏都会保留。'), [
-            btn('取消', null, again),
+          modal(tr('清空搜索历史？'), h('p', 'muted', tr('阅读历史、快捷搜索和标签收藏都会保留。')), [
+            btn(tr('取消'), null, again),
             btn(
-              '清空',
+              tr('清空'),
               null,
               () => {
                 put('search', null);
@@ -456,7 +477,7 @@ function searchHub(tab = 'history') {
         'outline',
       ),
     );
-  modal('搜索管理', h('div', 'stack search-hub', tabs, list), footer, true);
+  modal(tr('搜索管理'), h('div', 'stack search-hub', tabs, list), footer, true);
 }
 function suggestions(field, remote = false) {
   closeSuggestions();
@@ -483,9 +504,9 @@ function suggestions(field, remote = false) {
     h(
       'div',
       'suggestion-actions',
-      btn('搜索历史', 'history', () => searchHub()),
-      btn('快捷搜索', 'pin', () => searchHub('quick')),
-      btn('标签收藏', 'tag', () => searchHub('tags')),
+      btn(tr('搜索历史'), 'history', () => searchHub()),
+      btn(tr('快捷搜索'), 'pin', () => searchHub('quick')),
+      btn(tr('标签收藏'), 'tag', () => searchHub('tags')),
     ),
   );
   field.parentElement.append(tip);
@@ -518,10 +539,12 @@ function hideCovers() {
 }
 function toolbar() {
   closeSuggestions();
-  const back = btn('', 'back', previous, '', '返回');
+  const back = btn('', 'back', previous, '', tr('返回'));
   back.disabled = !stack.length;
   const hint =
-    here.feed === 'favorites' && !here.book ? '在当前云端收藏夹中搜索' : '搜索标题、标签或粘贴画廊链接';
+    here.feed === 'favorites' && !here.book
+      ? tr('在当前云端收藏夹中搜索')
+      : tr('搜索标题、标签或粘贴画廊链接');
   const field = input(hint, here.book ? '' : here.query || '', 'search');
   field.id = 'query';
   field.maxLength = 512;
@@ -538,9 +561,9 @@ function toolbar() {
     'div',
     'search',
     field,
-    btn('', 'history', () => searchHub(), 'search-log', '历史与快捷搜索'),
-    btn('', 'filter', () => filterPanel(field.value), filtering ? 'chosen' : '', '筛选与分区'),
-    btn('', 'search', () => search(field.value), 'run-search', '搜索'),
+    btn('', 'history', () => searchHub(), 'search-log', tr('历史与快捷搜索')),
+    btn('', 'filter', () => filterPanel(field.value), filtering ? 'chosen' : '', tr('筛选与分区')),
+    btn('', 'search', () => search(field.value), 'run-search', tr('搜索')),
   );
   holder.onkeydown = (e) => {
     if (e.isComposing) return;
@@ -566,9 +589,9 @@ function toolbar() {
     if (!holder.contains(e.relatedTarget)) closeSuggestions();
   });
   bar.replaceChildren(
-    btn('', 'menu', () => shell.classList.toggle('expanded'), 'hamburger', '导航菜单'),
+    btn('', 'menu', () => shell.classList.toggle('expanded'), 'hamburger', tr('导航菜单')),
     back,
-    btn('', 'refresh', refresh, '', '重新载入'),
+    btn('', 'refresh', refresh, '', tr('重新载入')),
     holder,
     h('div', 'spacer'),
     btn(
@@ -576,7 +599,7 @@ function toolbar() {
       prefs.hidden ? 'blind' : 'eye',
       hideCovers,
       '',
-      prefs.hidden ? '显示封面与预览' : '隐藏封面与预览',
+      prefs.hidden ? tr('显示封面与预览') : tr('隐藏封面与预览'),
     ),
     btn(
       '',
@@ -587,30 +610,30 @@ function toolbar() {
         draw();
       },
       'display',
-      prefs.view === 'grid' ? '切换到列表' : '切换到网格',
+      prefs.view === 'grid' ? tr('切换到列表') : tr('切换到网格'),
     ),
   );
 }
 function filterPanel(q) {
   closeSuggestions();
   if (here.feed === 'favorites' && !here.book) {
-    const list = { all: '全部收藏夹' };
-    for (let i = 0; i < 10; i++) list['f' + i] = here.data?.favNames?.[i] || '收藏夹 ' + i;
+    const list = { all: tr('全部收藏夹') };
+    for (let i = 0; i < 10; i++) list['f' + i] = here.data?.favNames?.[i] || tr('收藏夹 {0}', i);
     const fav = select(list, here.favcat != null ? 'f' + here.favcat : 'all');
-    const query = input('搜索收藏夹', q, 'search');
+    const query = input(tr('搜索收藏夹'), q, 'search');
     query.maxLength = 512;
     return modal(
-      '筛选云端收藏',
+      tr('筛选云端收藏'),
       h(
         'div',
         'stack',
-        row('收藏夹', fav),
+        row(tr('收藏夹'), fav),
         query,
-        h('small', 'muted', '限定范围：title: 标题、tag: 标签、comment: 评论、favnote: 收藏备注。'),
+        h('small', 'muted', tr('限定范围：title: 标题、tag: 标签、comment: 评论、favnote: 收藏备注。')),
       ),
       [
         btn(
-          '应用筛选',
+          tr('应用筛选'),
           'tick',
           () => {
             dismiss();
@@ -686,7 +709,7 @@ function resetScope() {
     try {
       const blob = await source.load(active);
       if (active.aborted || !img.isConnected) return;
-      if (!blob) throw new Error('暂时没有预览');
+      if (!blob) throw new Error(tr('暂时没有预览'));
       const url = URL.createObjectURL(blob);
       owned.set(img, url);
       img.src = url;
@@ -695,9 +718,9 @@ function resetScope() {
       if (active.aborted || !img.isConnected || !source.visible) return;
       release(img);
       source.failed = true;
-      const retry = h('span', 'thumb-retry', icon('refresh', 15), '重试');
+      const retry = h('span', 'thumb-retry', icon('refresh', 15), tr('重试'));
       retry.setAttribute('role', 'button');
-      retry.setAttribute('aria-label', '重试图片');
+      retry.setAttribute('aria-label', tr('重试图片'));
       retry.tabIndex = 0;
       retry.onclick = (e) => {
         e.stopPropagation();
@@ -781,20 +804,20 @@ function autoAppend(container, signal, more, append, label) {
     if (busy || signal.aborted || !end.isConnected || !more()) return;
     busy = true;
     stop();
-    end.replaceChildren(spin('载入更多' + label + '…'));
+    end.replaceChildren(spin(tr('载入更多{0}…', label)));
     try {
       const added = await append();
       if (signal.aborted || !end.isConnected) return;
       if (!more()) {
-        end.textContent = '已加载全部' + label;
+        end.textContent = tr('已加载全部{0}', label);
         return;
       }
       skipped = added ? 0 : skipped + 1;
       if (skipped >= 3) {
         end.replaceChildren(
-          '连续多页没有可显示的内容',
+          tr('连续多页没有可显示的内容'),
           btn(
-            '继续查找',
+            tr('继续查找'),
             'next',
             () => {
               skipped = 0;
@@ -809,7 +832,7 @@ function autoAppend(container, signal, more, append, label) {
       observer.observe(end);
     } catch (e) {
       if (!signal.aborted && end.isConnected)
-        end.replaceChildren(h('span', '', errorText(e)), btn('重试', 'refresh', load, 'outline'));
+        end.replaceChildren(h('span', '', errorText(e)), btn(tr('重试'), 'refresh', load, 'outline'));
     } finally {
       busy = false;
     }
@@ -872,12 +895,13 @@ function paintGallery(r, heading, tools, body, signal) {
   function status() {
     count.textContent = String(rows.size - (rules.needsTags ? pending.size : 0));
     notice.replaceChildren();
-    if (hidden) notice.append(btn('已屏蔽 ' + hidden + ' 项', 'blind', blockPanel, 'link'));
-    if (pending.size && rules.needsTags) notice.append(h('small', 'muted', '核对标签中 · ' + pending.size));
+    if (hidden) notice.append(btn(tr('已屏蔽 {0} 项', hidden), 'blind', blockPanel, 'link'));
+    if (pending.size && rules.needsTags)
+      notice.append(h('small', 'muted', tr('核对标签中 · {0}', pending.size)));
     if (failed)
       notice.append(
         btn(
-          rules.needsTags ? failed + ' 项未核对，暂时隐藏 · 重试' : '补全页数失败 · 重试',
+          rules.needsTags ? tr('{0} 项未核对，暂时隐藏 · 重试', failed) : tr('补全页数失败 · 重试'),
           'refresh',
           () => {
             r.scroll = page.scrollTop;
@@ -891,11 +915,11 @@ function paintGallery(r, heading, tools, body, signal) {
       message.append(
         empty(
           'search',
-          hidden ? '本页内容已全部屏蔽' : '没有匹配的画廊',
-          hidden ? '可在全局屏蔽里调整规则。' : '试试其他关键词，或调整筛选与屏蔽规则。',
+          hidden ? tr('本页内容已全部屏蔽') : tr('没有匹配的画廊'),
+          hidden ? tr('可在全局屏蔽里调整规则。') : tr('试试其他关键词，或调整筛选与屏蔽规则。'),
           hidden
-            ? btn('全局屏蔽', 'blind', blockPanel, 'outline')
-            : btn('调整筛选', 'filter', () => filterPanel(r.query || ''), 'outline'),
+            ? btn(tr('全局屏蔽'), 'blind', blockPanel, 'outline')
+            : btn(tr('调整筛选'), 'filter', () => filterPanel(r.query || ''), 'outline'),
         ),
       );
   }
@@ -922,7 +946,7 @@ function paintGallery(r, heading, tools, body, signal) {
       } else {
         // 不重建已经显示的图片，避免网络慢时读者看到二次闪烁。
         const art = old.querySelector('.cover');
-        if (b.pages && !art.querySelector('.pages')) art.append(h('span', 'pages', b.pages + ' 页'));
+        if (b.pages && !art.querySelector('.pages')) art.append(h('span', 'pages', pageCount(b.pages)));
         old.querySelector('.caption strong').textContent = titleOf(b);
         old.querySelector('.meta .ellipsis').textContent = text(category(b.category), lang(b.language));
         old.querySelector('.by.ellipsis').textContent = b.tags.slice(0, 5).join('   ');
@@ -953,11 +977,11 @@ function paintGallery(r, heading, tools, body, signal) {
     () => !!data.next,
     async () => {
       const url = data.next;
-      if (visited.has(url)) throw Error('站点重复返回了翻页地址，请刷新列表。');
+      if (visited.has(url)) throw Error(tr('站点重复返回了翻页地址，请刷新列表。'));
       const next = await api(r.site).list({ feed: r.feed, url }, signal);
       signal.throwIfAborted();
       if (favorites && data.favoriteOrder !== next.favoriteOrder)
-        throw Error('站点排序已变化，请刷新收藏列表。');
+        throw Error(tr('站点排序已变化，请刷新收藏列表。'));
       const fresh = next.items.filter((b) => !loaded.has(b.gid));
       visited.add(url);
       data.visited = [...visited];
@@ -970,12 +994,12 @@ function paintGallery(r, heading, tools, body, signal) {
       refreshOrder();
       return added;
     },
-    '画廊',
+    tr('画廊'),
   );
 }
 function detailTitle() {
-  if (here.book) return '画廊详情';
-  if (here.query) return here.feed === 'favorites' ? '云端收藏 · 搜索结果' : '搜索结果';
+  if (here.book) return tr('画廊详情');
+  if (here.query) return here.feed === 'favorites' ? tr('云端收藏 · 搜索结果') : tr('搜索结果');
   return feeds[here.feed][0];
 }
 async function draw() {
@@ -993,9 +1017,9 @@ async function draw() {
     body.append(
       empty(
         'user',
-        '登录后查看' + feeds[r.feed][0],
-        '使用 E-Hentai 论坛账号，或导入自己的 Cookie。',
-        btn('登录', 'user', account, 'primary'),
+        tr('登录后查看{0}', feeds[r.feed][0]),
+        tr('使用 E-Hentai 论坛账号，或导入自己的 Cookie。'),
+        btn(tr('登录'), 'user', account, 'primary'),
       ),
     );
     return;
@@ -1026,24 +1050,24 @@ function skeleton() {
   );
 }
 function failure(e) {
-  if (errorText(e).startsWith('ExHentai 未确认访问权限')) {
+  if (errorReason(e).startsWith('ExHentai 未确认访问权限')) {
     return empty(
       'user',
-      me.loggedIn ? '当前账号暂时无法访问 ExHentai' : '登录后访问 ExHentai',
+      me.loggedIn ? tr('当前账号暂时无法访问 ExHentai') : tr('登录后访问 ExHentai'),
       me.loggedIn
-        ? '请确认账号具有 Ex 权限。如需补充 igneous，请在账号中更新临时 Cookie。'
-        : '请登录有访问权限的论坛账号，或返回 E-Hentai 浏览公开画廊。',
-      btn(me.loggedIn ? '管理账号' : '登录', 'user', account, 'primary'),
-      btn('返回 E-Hentai', 'back', () => changeSite('eh'), 'outline'),
+        ? tr('请确认账号具有 Ex 权限。如需补充 igneous，请在账号中更新临时 Cookie。')
+        : tr('请登录有访问权限的论坛账号，或返回 E-Hentai 浏览公开画廊。'),
+      btn(me.loggedIn ? tr('管理账号') : tr('登录'), 'user', account, 'primary'),
+      btn(tr('返回 E-Hentai'), 'back', () => changeSite('eh'), 'outline'),
     );
   }
   return empty(
     'alert',
-    '暂时无法载入',
+    tr('暂时无法载入'),
     errorText(e),
-    btn('重试', 'refresh', refresh, 'primary'),
-    btn('网络设置', 'settings', network, 'outline'),
-    btn('账号', 'user', account, 'outline'),
+    btn(tr('重试'), 'refresh', refresh, 'primary'),
+    btn(tr('网络设置'), 'settings', network, 'outline'),
+    btn(tr('账号'), 'user', account, 'outline'),
   );
 }
 function feedTools(r, heading, tools) {
@@ -1054,7 +1078,7 @@ function feedTools(r, heading, tools) {
     const mask = r.exclude || 0;
 
     cats.append(
-      btn('全部', null, () => set(0), !mask ? 'current' : ''),
+      btn(tr('全部'), null, () => set(0), !mask ? 'current' : ''),
       ...categories.map(([id, en, t]) =>
         btn(t, null, () => set(1023 ^ id), mask && !(mask & id) ? 'current' : '', en),
       ),
@@ -1066,7 +1090,7 @@ function feedTools(r, heading, tools) {
     if (summary || mask)
       tools.append(
         btn(
-          '重置筛选',
+          tr('重置筛选'),
           'refresh',
           () => applyFilters({ feed: r.feed, query: r.query || '', exclude: 0 }),
           'link',
@@ -1075,8 +1099,9 @@ function feedTools(r, heading, tools) {
   }
   if (r.feed === 'toplist')
     tools.append(
-      ...Object.entries({ day: '日榜', month: '月榜', year: '年榜', all: '总榜' }).map(([k, v]) =>
-        btn(v, null, () => go({ ...path('toplist'), range: k }), k === (r.range || 'day') ? 'active' : ''),
+      ...Object.entries({ day: tr('日榜'), month: tr('月榜'), year: tr('年榜'), all: tr('总榜') }).map(
+        ([k, v]) =>
+          btn(v, null, () => go({ ...path('toplist'), range: k }), k === (r.range || 'day') ? 'active' : ''),
       ),
     );
 }
@@ -1086,7 +1111,7 @@ function galleryList(items) {
 function galleryTile(item) {
   const r = record(item),
     art = cover(item);
-  if (item.pages) art.append(h('span', 'pages', item.pages + ' 页'));
+  if (item.pages) art.append(h('span', 'pages', pageCount(item.pages)));
   favoriteFlag(art, item);
   if (r.page && item.pages) {
     const read = h('i', 'progress');
@@ -1155,7 +1180,7 @@ function blockPanel() {
           });
         }),
         btn(
-          '全部取消',
+          tr('全部取消'),
           null,
           () => {
             selected.clear();
@@ -1167,8 +1192,8 @@ function blockPanel() {
       );
       return;
     }
-    editor.setAttribute('aria-label', name + '屏蔽规则');
-    editor.placeholder = '每行一个' + name;
+    editor.setAttribute('aria-label', tr('{0}屏蔽规则', name));
+    editor.placeholder = tr('每行一个{0}', name);
     editor.value = draft[key];
     editor.oninput = () => {
       draft[key] = editor.value;
@@ -1187,29 +1212,29 @@ function blockPanel() {
     const ids = rulesOf(draft.blockedIds);
     if (ids.some((id) => !/^\d{1,16}$/.test(id))) {
       show('blockedIds');
-      return problem('请填写画廊编号，每行一个数字。');
+      return problem(tr('请填写画廊编号，每行一个数字。'));
     }
     for (const key of Object.keys(ruleFields)) draft[key] = rulesOf(draft[key]).join('\n');
     configure(draft);
     dismiss();
     if (!here.book) here.scroll = page.scrollTop;
     draw();
-    toast(draft.blockEnabled ? '全局屏蔽规则已保存' : '已暂停全局屏蔽，规则已保留');
+    toast(draft.blockEnabled ? tr('全局屏蔽规则已保存') : tr('已暂停全局屏蔽，规则已保留'));
   };
   modal(
-    '全局屏蔽',
+    tr('全局屏蔽'),
     h(
       'div',
       'stack rule-panel',
-      check('在 E-Hentai 和 ExHentai 启用本地屏蔽', draft.blockEnabled, (v) => (draft.blockEnabled = v)),
+      check(tr('在 E-Hentai 和 ExHentai 启用本地屏蔽'), draft.blockEnabled, (v) => (draft.blockEnabled = v)),
       tabs,
       hint,
       editor,
       blocked,
-      check('也过滤历史、书签和旧版记录', draft.blockLocal, (v) => (draft.blockLocal = v)),
-      h('small', 'muted', '命中任意一条即隐藏，不删除数据。下载管理不受影响。'),
+      check(tr('也过滤历史、书签和旧版记录'), draft.blockLocal, (v) => (draft.blockLocal = v)),
+      h('small', 'muted', tr('命中任意一条即隐藏，不删除数据。下载管理不受影响。')),
     ),
-    [btn('取消', null, dismiss), btn('保存规则', 'tick', save, 'primary')],
+    [btn(tr('取消'), null, dismiss), btn(tr('保存规则'), 'tick', save, 'primary')],
     true,
   );
 }
@@ -1226,13 +1251,17 @@ function toggleRule(key, value) {
     draw();
   }
   toast(
-    remove ? '已取消屏蔽' : prefs.blockEnabled === false ? '规则已保存，全局屏蔽已暂停' : '已加入全局屏蔽',
+    remove
+      ? tr('已取消屏蔽')
+      : prefs.blockEnabled === false
+        ? tr('规则已保存，全局屏蔽已暂停')
+        : tr('已加入全局屏蔽'),
   );
 }
 function ruleButton(key, value, label) {
   const exists = rulesOf(prefs[key]).includes(rulesOf(value)[0]);
   return btn(
-    (exists ? '取消屏蔽' : '屏蔽') + label,
+    exists ? tr('取消屏蔽{0}', label) : tr('屏蔽{0}', label),
     exists ? 'eye' : 'blind',
     () => toggleRule(key, value),
     'option',
@@ -1240,13 +1269,13 @@ function ruleButton(key, value, label) {
 }
 function bookMenu(b, art) {
   modal(
-    '画廊操作',
+    tr('画廊操作'),
     h(
       'div',
       'stack',
       h('strong', '', titleOf(b)),
       btn(
-        '查看详情',
+        tr('查看详情'),
         'book',
         () => {
           dismiss();
@@ -1255,10 +1284,10 @@ function bookMenu(b, art) {
         'option',
       ),
       favoriteButton(b, art),
-      ruleButton('blockedIds', b.gid, '此画廊'),
-      b.category && ruleButton('blockedCategories', b.category, '分类「' + category(b.category) + '」'),
-      b.uploader && ruleButton('blockedUploaders', b.uploader, '此上传者'),
-      btn('复制画廊链接', 'link', () => copy(galleryURL(b.site, b)), 'option'),
+      ruleButton('blockedIds', b.gid, tr('此画廊')),
+      b.category && ruleButton('blockedCategories', b.category, tr('分类「{0}」', category(b.category))),
+      b.uploader && ruleButton('blockedUploaders', b.uploader, tr('此上传者')),
+      btn(tr('复制画廊链接'), 'link', () => copy(galleryURL(b.site, b)), 'option'),
     ),
   );
 }
@@ -1266,7 +1295,7 @@ async function copy(value) {
   await attempt(async () => {
     await invoke({ op: 'copy', text: value });
     dismiss();
-    toast('已复制');
+    toast(tr('已复制'));
   });
 }
 
@@ -1278,7 +1307,7 @@ function renderLocal(r, head, tools, body) {
     const before = list.length;
     list = list.filter((x) => !rules.gallery(x.item));
     if (before > list.length)
-      tools.append(btn('已屏蔽 ' + (before - list.length) + ' 项', 'blind', blockPanel, 'link'));
+      tools.append(btn(tr('已屏蔽 {0} 项', before - list.length), 'blind', blockPanel, 'link'));
   }
   head.append(h('span', 'count', list.length));
   const when = (x) => (key === 'shelf' ? x.added : key === 'job' ? x.job.since : x.seen);
@@ -1286,17 +1315,17 @@ function renderLocal(r, head, tools, body) {
   if (key === 'job') tools.append(downloadLocation());
   if (!list.length) {
     const instructions = {
-      history: '开始阅读后，进度会保存在这里。',
-      shelf: '没有可显示的旧版记录，请检查屏蔽规则。',
-      downloads: '在画廊详情中下载整本，断网后也能阅读。',
-      marks: '在阅读中按 B 给当前页加书签。',
+      history: tr('开始阅读后，进度会保存在这里。'),
+      shelf: tr('没有可显示的旧版记录，请检查屏蔽规则。'),
+      downloads: tr('在画廊详情中下载整本，断网后也能阅读。'),
+      marks: tr('在阅读中按 B 给当前页加书签。'),
     };
     body.append(
       empty(
         feeds[r.feed][1],
-        '这里还没有内容',
+        tr('这里还没有内容'),
         instructions[r.feed],
-        btn('浏览画廊', 'book', () => go(path('home')), 'primary'),
+        btn(tr('浏览画廊'), 'book', () => go(path('home')), 'primary'),
       ),
     );
     return;
@@ -1305,9 +1334,9 @@ function renderLocal(r, head, tools, body) {
     head.append(
       h('div', 'spacer'),
       btn(
-        '清空历史',
+        tr('清空历史'),
         'trash',
-        () => confirm('清空阅读历史？', '收藏、书签和离线文件都会保留。', '清空', clearHistory),
+        () => confirm(tr('清空阅读历史？'), tr('收藏、书签和离线文件都会保留。'), tr('清空'), clearHistory),
         'outline',
       ),
     );
@@ -1316,7 +1345,7 @@ function renderLocal(r, head, tools, body) {
     head.append(
       h('div', 'spacer'),
       btn(
-        running ? '全部暂停' : '继续未完成',
+        running ? tr('全部暂停') : tr('继续未完成'),
         running ? 'pause' : 'play',
         () => {
           for (const { item, job } of list)
@@ -1326,17 +1355,17 @@ function renderLocal(r, head, tools, body) {
         'outline',
       ),
     );
-    tools.append(h('small', 'muted', '切换标签时暂停新请求，返回后继续。重开扩展可手动续传。'));
+    tools.append(h('small', 'muted', tr('切换标签时暂停新请求，返回后继续。重开扩展可手动续传。')));
   }
   if (key === 'shelf') {
     // 旧版分组仅用于找回书目；不把本机记录当作已收藏，也不擅自写入账号。
-    tools.append(h('small', 'muted', '旧记录不会自动上传。想保存到云端，请在画廊详情中点「收藏」。'));
+    tools.append(h('small', 'muted', tr('旧记录不会自动上传。想保存到云端，请在画廊详情中点「收藏」。')));
     const groups = [...new Set(list.map((v) => v.shelf))];
     if (!groups.includes(r.group)) r.group = null;
     for (const g of [null, ...groups])
       tools.append(
         btn(
-          g || '全部',
+          g || tr('全部'),
           null,
           () => {
             r.group = g;
@@ -1347,14 +1376,15 @@ function renderLocal(r, head, tools, body) {
       );
     if (r.group) list = list.filter((v) => v.shelf === r.group);
   }
-  const filter = input('在此查找', r.term || '', 'search');
+  const filter = input(tr('在此查找'), r.term || '', 'search');
   tools.append(filter);
   function show() {
     const q = (r.term || '').trim().toLowerCase();
     const found = list.filter(({ item }) =>
       [item.title, item.titleJpn, item.uploader, ...(item.tags || [])].join(' ').toLowerCase().includes(q),
     );
-    if (!found.length) return body.replaceChildren(empty('search', '没找到相关画廊', '请换个关键词。'));
+    if (!found.length)
+      return body.replaceChildren(empty('search', tr('没找到相关画廊'), tr('请换个关键词。')));
     if (key === 'shelf') return body.replaceChildren(galleryList(found.map((v) => v.item)));
     body.replaceChildren(
       ...found.map(({ item: b, page: at, seen, marks, job }) => {
@@ -1371,15 +1401,17 @@ function renderLocal(r, head, tools, body) {
             'muted',
             text(
               names[b.site],
-              b.pages + ' 页',
-              seen && new Date(seen).toLocaleString('zh-CN', { hour12: false }),
+              pageCount(b.pages),
+              seen && new Date(seen).toLocaleString(htmlLocale(), { hour12: false }),
             ),
           ),
         );
-        const actions = buttons(btn(at ? '续读 ' + at : '阅读', 'book', () => read(b, at || 1), 'outline'));
+        const actions = buttons(
+          btn(at ? tr('续读 {0}', at) : tr('阅读'), 'book', () => read(b, at || 1), 'outline'),
+        );
         if (key === 'marks')
           box.append(
-            buttons(...marks.map((n) => btn('第 ' + n + ' 页', 'mark', () => read(b, n), 'active'))),
+            buttons(...marks.map((n) => btn(tr('第 {0} 页', n), 'mark', () => read(b, n), 'active'))),
           );
         if (key === 'seen')
           actions.append(
@@ -1391,7 +1423,7 @@ function renderLocal(r, head, tools, body) {
                 draw();
               },
               '',
-              '移除历史',
+              tr('移除历史'),
             ),
           );
         if (key === 'job') {
@@ -1412,10 +1444,10 @@ function renderLocal(r, head, tools, body) {
 // 目录值由脚本保存和验证；网页只提交动作与画廊编号，不能拼接路径或执行命令。
 function downloadLocation() {
   const box = h('div', 'download-location');
-  const pathLabel = h('span', 'folder-path', '正在读取下载路径…');
+  const pathLabel = h('span', 'folder-path', tr('正在读取下载路径…'));
   const hint = h('small', 'muted');
   const controls = buttons();
-  box.append(h('span', 'muted', '默认位置'), pathLabel, controls, hint);
+  box.append(h('span', 'muted', tr('默认位置')), pathLabel, controls, hint);
   const change = async (op) => {
     for (const b of controls.children) b.disabled = true;
     try {
@@ -1425,17 +1457,17 @@ function downloadLocation() {
       pathLabel.title = dir.path;
       box.dataset.custom = String(dir.custom);
       hint.textContent = dir.custom
-        ? '新下载按书名建文件夹，直接在这里保存和阅读。更改路径不会移动已有下载。'
-        : '新下载保存在插件目录。可选择默认文件夹，也可以在下载按钮旁选「另存为」。';
+        ? tr('新下载按书名建文件夹，直接在这里保存和阅读。更改路径不会移动已有下载。')
+        : tr('新下载保存在插件目录。可选择默认文件夹，也可以在下载按钮旁选「另存为」。');
       controls.replaceChildren(
-        btn('选择文件夹', 'folder', () => change('chooseDownloadDir'), 'outline'),
-        btn('打开目录', 'open', () => attempt(() => invoke({ op: 'openDir' })), 'link'),
-        ...(dir.custom ? [btn('恢复默认', null, () => change('resetDownloadDir'), 'link')] : []),
+        btn(tr('选择文件夹'), 'folder', () => change('chooseDownloadDir'), 'outline'),
+        btn(tr('打开目录'), 'open', () => attempt(() => invoke({ op: 'openDir' })), 'link'),
+        ...(dir.custom ? [btn(tr('恢复默认'), null, () => change('resetDownloadDir'), 'link')] : []),
       );
     } catch (e) {
       if (op === 'downloadDir') {
-        pathLabel.textContent = '无法读取下载目录';
-        controls.replaceChildren(btn('重试', 'refresh', () => change(op), 'outline'));
+        pathLabel.textContent = tr('无法读取下载目录');
+        controls.replaceChildren(btn(tr('重试'), 'refresh', () => change(op), 'outline'));
       }
       hint.textContent = errorText(e);
     } finally {
@@ -1463,10 +1495,10 @@ function repairBook(b, button) {
     const count = new Set(files.filter((n) => n >= 1 && n <= b.pages)).size;
     const job = record(b).job;
     if (!job || tasks.includes(b)) return;
-    if (count === b.pages) return toast('本机文件完整，共 ' + count + ' 页');
+    if (count === b.pages) return toast(tr('本机文件完整，共 {0} 页', count));
     patchBook(b, { job: { ...job, done: count } });
     tasks.add(b);
-    toast('已加入队列，补全缺少的 ' + (b.pages - count) + ' 页');
+    toast(tr('已加入队列，补全缺少的 {0} 页', b.pages - count));
   }, button);
 }
 // 只在用户确认后迁移旧版或默认目录里的书。新的下载从第一页起直写，
@@ -1476,9 +1508,9 @@ function moveBook(b) {
   const book = new Book(b);
   return attempt(async () => {
     const dir = await invoke({ op: 'downloadDir' });
-    if (!dir.custom) throw Error('请先选择下载文件夹。');
+    if (!dir.custom) throw Error(tr('请先选择下载文件夹。'));
     const move = btn(
-      '移动',
+      tr('移动'),
       'folder',
       (e) =>
         attempt(async () => {
@@ -1489,7 +1521,7 @@ function moveBook(b) {
           downloadUpdate(b);
           try {
             const result = await book.prepare(undefined, true);
-            toast('现在直接从这里阅读：' + result.path);
+            toast(tr('现在直接从这里阅读：{0}', result.path));
           } finally {
             moving.delete(key);
             downloadUpdate(b);
@@ -1498,17 +1530,17 @@ function moveBook(b) {
       'primary',
     );
     modal(
-      '移动这本书？',
+      tr('移动这本书？'),
       h(
         'div',
         'stack',
         h('strong', '', titleOf(b)),
         h('span', 'folder-path', dir.path),
-        h('p', 'muted', '移动后直接从目标文件夹阅读，不再保留插件内的原件。请先关闭正在看这本书的窗口。'),
+        h('p', 'muted', tr('移动后直接从目标文件夹阅读，不再保留插件内的原件。请先关闭正在看这本书的窗口。')),
         !record(b).job?.storage &&
-          h('p', 'muted', '如果旧版另存过这本书，请选当时的上级目录。只有内容一致才会合并。'),
+          h('p', 'muted', tr('如果旧版另存过这本书，请选当时的上级目录。只有内容一致才会合并。')),
       ),
-      [btn('取消', null, dismiss), move],
+      [btn(tr('取消'), null, dismiss), move],
     );
   });
 }
@@ -1524,12 +1556,14 @@ function updateJob(b, el) {
   const active = tasks.active?.key === keyOf(b);
   const state =
     job.done === b.pages
-      ? '已下载'
+      ? tr('已下载')
       : active
-        ? '下载中'
+        ? tr('下载中')
         : tasks.includes(b)
-          ? '等待中'
-          : job.error || '已暂停';
+          ? tr('等待中')
+          : job.error
+            ? errorText(job.error)
+            : tr('已暂停');
   const chunk = active && tasks.active.progress;
   const progress = h('progress', '');
   progress.max = b.pages;
@@ -1544,7 +1578,7 @@ function updateJob(b, el) {
               mb(bytes) +
               ' / ' +
               mb(chunk.total)
-          : '已收 ' + mb(bytes),
+          : tr('已收 {0}', mb(bytes)),
         chunk.speed > 0 &&
           (chunk.speed < 1048576 ? Math.round(chunk.speed / 1024) + ' KB/s' : mb(chunk.speed) + '/s'),
       )
@@ -1557,15 +1591,15 @@ function updateJob(b, el) {
       text(
         state,
         job.done + ' / ' + b.pages,
-        job.original ? '原图优先' : '标准',
+        job.original ? tr('原图优先') : tr('标准'),
         transfer,
         moving.has(keyOf(b))
-          ? '正在移动…'
+          ? tr('正在移动…')
           : job.storage === 'external'
-            ? '自选目录'
+            ? tr('自选目录')
             : job.storage === 'new'
-              ? active && '准备目录中'
-              : '插件目录',
+              ? active && tr('准备目录中')
+              : tr('插件目录'),
       ),
     ),
   );
@@ -1575,22 +1609,24 @@ function jobActions(b, container) {
   if (!j) return;
   const pending = tasks.includes(b);
   container.replaceChildren(
-    btn('阅读', 'book', () => read(b, record(b).page || 1), 'outline'),
+    btn(tr('阅读'), 'book', () => read(b, record(b).page || 1), 'outline'),
     j.done === b.pages
       ? btn('Asako', 'native', () => native(new Book(b), record(b).page || 1), 'primary')
       : btn(
-          pending ? '暂停' : j.error ? '重试' : '继续',
+          pending ? tr('暂停') : j.error ? tr('重试') : tr('继续'),
           pending ? 'pause' : 'play',
           () => (pending ? tasks.pause(b) : tasks.add(b)),
           'outline',
         ),
-    ...(j.storage !== 'new' ? [btn('', 'folder', () => openBookFolder(b), 'outline', '打开所在目录')] : []),
+    ...(j.storage !== 'new'
+      ? [btn('', 'folder', () => openBookFolder(b), 'outline', tr('打开所在目录'))]
+      : []),
     ...(j.done === b.pages
       ? [
           ...(j.storage === 'external'
             ? []
-            : [btn('', 'move', () => moveBook(b), 'move-download', '移动到下载目录')]),
-          btn('', 'refresh', (e) => repairBook(b, e.currentTarget), '', '检查并补全缺页'),
+            : [btn('', 'move', () => moveBook(b), 'move-download', tr('移动到下载目录'))]),
+          btn('', 'refresh', (e) => repairBook(b, e.currentTarget), '', tr('检查并补全缺页')),
         ]
       : []),
     ...(pending && tasks.active?.key !== keyOf(b)
@@ -1603,7 +1639,7 @@ function jobActions(b, container) {
               tasks.add(b, true);
             },
             '',
-            '优先下载',
+            tr('优先下载'),
           ),
         ]
       : []),
@@ -1612,11 +1648,11 @@ function jobActions(b, container) {
       'trash',
       () =>
         confirm(
-          j.storage === 'external' ? '移除下载记录？' : '删除本书的下载？',
+          j.storage === 'external' ? tr('移除下载记录？') : tr('删除本书的下载？'),
           j.storage === 'external'
-            ? '只移除插件中的任务和缓存，不删除自选目录里的图片。可用 Asako 直接打开它们。'
-            : '会移除插件内的图片缓存和离线文件。自选目录里的图片、收藏、阅读进度和书签不变。',
-          j.storage === 'external' ? '移除记录' : '删除',
+            ? tr('只移除插件中的任务和缓存，不删除自选目录里的图片。可用 Asako 直接打开它们。')
+            : tr('会移除插件内的图片缓存和离线文件。自选目录里的图片、收藏、阅读进度和书签不变。'),
+          j.storage === 'external' ? tr('移除记录') : tr('删除'),
           async () => {
             tasks.pause(b);
             await invoke({ op: 'remove', prefix: keyOf(b) });
@@ -1625,7 +1661,7 @@ function jobActions(b, container) {
           },
         ),
       '',
-      '删除下载',
+      tr('删除下载'),
     ),
   );
   if (moving.has(keyOf(b))) {
@@ -1644,7 +1680,7 @@ function downloadUpdate(b, progressOnly) {
     const all = $('.heading button');
     if (all) {
       const active = !!tasks.active || tasks.queue.length > 0;
-      all.replaceChildren(icon(active ? 'pause' : 'play'), active ? '全部暂停' : '继续未完成');
+      all.replaceChildren(icon(active ? 'pause' : 'play'), active ? tr('全部暂停') : tr('继续未完成'));
       all.onclick = () => {
         for (const { item, job } of allBooks())
           if (job && job.done < item.pages) active ? tasks.pause(item) : tasks.add(item);
@@ -1658,27 +1694,27 @@ function downloadUpdate(b, progressOnly) {
 function downloadLabel(b, act) {
   const job = record(b).job;
   const done = job?.done === b.pages;
-  const label = done ? '已下载' : job ? '管理下载' : '下载';
+  const label = done ? tr('已下载') : job ? tr('管理下载') : tr('下载');
   act.replaceChildren(icon(done ? 'tick' : 'down'), label);
-  act.title = job ? '下载管理' : '下载到默认目录';
+  act.title = job ? tr('下载管理') : tr('下载到默认目录');
   act.setAttribute('aria-label', label);
   act.nextElementSibling.hidden = !!job;
 }
 function downloadButton(b) {
   // 默认和「另存为」只在入队前的选址步骤不同。选址成功才创建任务，
   // 不临时切换全局设置，避免同时启动的其他书被下载到错误的目录。
-  const act = btn('下载', null, () => start(false), 'outline');
+  const act = btn(tr('下载'), null, () => start(false), 'outline');
   act.id = 'download-book';
-  const more = btn('', 'caret', null, 'outline', '更多下载选项');
+  const more = btn('', 'caret', null, 'outline', tr('更多下载选项'));
   more.setAttribute('aria-haspopup', 'menu');
   more.setAttribute('aria-expanded', 'false');
-  const save = btn('另存为…', 'folder', () => start(true));
+  const save = btn(tr('另存为…'), 'folder', () => start(true));
   save.setAttribute('role', 'menuitem');
   const menu = h('div', 'download-menu', save);
   menu.popover = 'auto';
   menu.id = 'download-options';
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', '下载选项');
+  menu.setAttribute('aria-label', tr('下载选项'));
   more.setAttribute('aria-controls', menu.id);
   const group = h('div', 'download-split', act, more, menu);
   const close = () => {
@@ -1731,10 +1767,10 @@ function downloadButton(b) {
             { timeoutMs: 300000 },
           );
           if (!dir) return;
-          if (record(b).job) return toast('这本书已在下载列表中');
+          if (record(b).job) return toast(tr('这本书已在下载列表中'));
         }
         tasks.add(b, false, original);
-        toast('已加入下载队列');
+        toast(tr('已加入下载队列'));
         if (!$('#progress-' + keyOf(b))) act.closest('.synopsis')?.append(jobLine(b));
       } finally {
         more.disabled = false;
@@ -1760,7 +1796,12 @@ function read(item, start = 1) {
     pages: item.pages,
     start,
     settings: prefs,
-    load: (n, opts) => book.load(n, opts),
+    load: (n, opts) =>
+      book.load(n, opts).catch((e) => {
+        // 阅读器只识别取消信号，其余错误在交付用户前翻译，不能用译文判断登录状态。
+        if (e.name === 'AbortError') throw e;
+        throw Error(errorText(e));
+      }),
     preview: (n, opts) => book.preview(n, opts),
     saveSettings: configure,
     progress: (n) => remember(item, n),
@@ -1772,7 +1813,8 @@ function read(item, start = 1) {
       stopReading = null;
       reader.hidden = true;
       shell.hidden = false;
-      draw();
+      if (languagePending) refreshLanguage();
+      else draw();
       (restoreFocus?.isConnected ? restoreFocus : page).focus({ preventScroll: true });
     },
   });
@@ -1808,40 +1850,40 @@ function native(book, page) {
     !book.id.original &&
     !book.external &&
     b.pages <= 10000;
-  const heading = offline ? '用 Asako 打开整本' : '用 Asako 看图器打开';
-  const start = input('起始页', String(page), 'number');
+  const heading = offline ? tr('用 Asako 打开整本') : tr('用 Asako 看图器打开');
+  const start = input(tr('起始页'), String(page), 'number');
   start.min = 1;
   start.max = b.pages;
-  const spans = { 1: '1 页', 3: '3 页', 5: '5 页', 10: '10 页' };
-  if (dynamic) spans.all = '整本 · 按需加载';
+  const spans = { 1: tr('1 页'), 3: tr('3 页'), 5: tr('5 页'), 10: tr('10 页') };
+  if (dynamic) spans.all = tr('整本 · 按需加载');
   const span = select(spans, dynamic ? 'all' : prefs.nativeSize);
   const hint = dynamic
     ? ownedGalleries
-      ? '翻页时优先读取本地缓存，缺页才联网。'
-      : '整本模式翻到哪页才加载哪页。分段打开可优先使用已缓存的图片。'
+      ? tr('翻页时优先读取本地缓存，缺页才联网。')
+      : tr('整本模式翻到哪页才加载哪页。分段打开可优先使用已缓存的图片。')
     : (book.external
-        ? '这本书还没下完，会优先读取自选目录中的图片。'
+        ? tr('这本书还没下完，会优先读取自选目录中的图片。')
         : isManual()
-          ? '临时 Cookie 只在本标签有效。'
+          ? tr('临时 Cookie 只在本标签有效。')
           : book.id.original
-            ? '已开启优先原图。'
-            : '') + '在线每次最多打开 10 页，下载完成后可打开整本。';
+            ? tr('已开启优先原图。')
+            : '') + tr('在线每次最多打开 10 页，下载完成后可打开整本。');
   const content = h(
     'div',
     'stack',
     h('strong', '', titleOf(b)),
-    row('起始页', start),
-    !offline && row('在线打开', span),
+    row(tr('起始页'), start),
+    !offline && row(tr('在线打开'), span),
     !offline && h('p', 'muted', hint),
   );
   const open = btn(
-    '打开',
+    tr('打开'),
     'native',
     () =>
       attempt(async () => {
-        if (!start.value || !start.validity.valid) throw Error('请输入 1 到 ' + b.pages + ' 之间的页码。');
+        if (!start.value || !start.validity.valid) throw Error(tr('请输入 1 到 {0} 之间的页码。', b.pages));
         const n = +start.value;
-        const busy = spin('正在准备图集…');
+        const busy = spin(tr('正在准备图集…'));
         content.append(busy);
         try {
           const id = ownedGalleries ? crypto.randomUUID().replaceAll('-', '') : null;
@@ -1863,20 +1905,20 @@ function native(book, page) {
       }, open),
     'primary',
   );
-  const signal = modal(heading, content, [btn('取消', null, dismiss), open]);
+  const signal = modal(heading, content, [btn(tr('取消'), null, dismiss), open]);
   if (offline) open.click();
 }
 async function drawDetail(r, signal) {
   const item = r.book;
   if (!r.data) {
-    page.append(spin('正在载入画廊…'));
+    page.append(spin(tr('正在载入画廊…')));
     try {
       r.data = r.offline ? item : await api(item.site).detail(item, 0, signal);
     } catch (e) {
       if (signal.aborted) return;
       const error = failure(e);
       if (item.pages && record(item).item)
-        error.append(btn('从本地缓存阅读', 'book', () => read(item, record(item).page || 1), 'outline'));
+        error.append(btn(tr('从本地缓存阅读'), 'book', () => read(item, record(item).page || 1), 'outline'));
       return page.replaceChildren(error);
     }
   }
@@ -1886,17 +1928,17 @@ async function drawDetail(r, signal) {
     rec = record(b);
   const art = cover(b);
   let at = rec.page || 1;
-  const resumeLabel = () => (at > 1 ? '继续阅读 · ' + at : '开始阅读');
+  const resumeLabel = () => (at > 1 ? tr('继续阅读 · {0}', at) : tr('开始阅读'));
   const main = btn(resumeLabel(), 'book', () => read(b, at), 'primary');
-  const jump = input('跳到页码', at, 'number');
+  const jump = input(tr('跳到页码'), at, 'number');
   jump.min = 1;
   jump.max = b.pages;
   const nativeOpen = btn(
-    'Asako 看图',
+    tr('Asako 看图'),
     'native',
     () => native(new Book(b), at),
     'outline',
-    '用 Asako 看图器打开',
+    tr('用 Asako 看图器打开'),
   );
   // 只改续读控件，不因后台翻页重建详情、重载预览或覆盖正在输入的跳页值。
   page.addEventListener(
@@ -1921,23 +1963,29 @@ async function drawDetail(r, signal) {
     h(
       'div',
       'metrics',
-      info('页数', b.pages),
-      b.size && info('文件大小', b.size),
-      b.rating > 0 && info('评分', text(b.rating.toFixed(2), b.ratingCount && b.ratingCount + ' 人')),
-      b.favoriteCount != null && info('收藏人数', b.favoriteCount),
+      info(tr('页数'), b.pages),
+      b.size && info(tr('文件大小'), b.size),
+      b.rating > 0 &&
+        info(tr('评分'), text(b.rating.toFixed(2), b.ratingCount && tr('{0} 人', b.ratingCount))),
+      b.favoriteCount != null && info(tr('收藏人数'), b.favoriteCount),
     ),
     buttons(
       main,
       nativeOpen,
       favoriteButton(b),
       downloadButton(b),
-      btn('', 'more', () => moreActions(b), 'outline', '更多操作'),
+      btn('', 'more', () => moreActions(b), 'outline', tr('更多操作')),
     ),
     rec.job && jobLine(b),
   );
   if (r.nativeNext)
     header.append(
-      btn('在 Asako 打开下一组 · ' + r.nativeNext, 'next', () => native(new Book(b), r.nativeNext), 'link'),
+      btn(
+        tr('在 Asako 打开下一组 · {0}', r.nativeNext),
+        'next',
+        () => native(new Book(b), r.nativeNext),
+        'link',
+      ),
     );
   const tabs = h('div', 'tabs'),
     content = h('div', 'tab-body');
@@ -1953,10 +2001,10 @@ async function drawDetail(r, signal) {
     'details',
     h('div', 'summary', art, header),
     buttons(
-      btn('复制链接', 'link', () => copy(galleryURL(b.site, b)), 'link'),
+      btn(tr('复制链接'), 'link', () => copy(galleryURL(b.site, b)), 'link'),
       r.offline &&
         btn(
-          '载入在线详情',
+          tr('载入在线详情'),
           'refresh',
           () => {
             r.offline = false;
@@ -1966,7 +2014,7 @@ async function drawDetail(r, signal) {
         ),
       h('div', 'spacer'),
       jump,
-      btn('跳页', 'arrow', jumpTo, 'outline'),
+      btn(tr('跳页'), 'arrow', jumpTo, 'outline'),
     ),
   );
   if (b.updates?.length)
@@ -1974,11 +2022,11 @@ async function drawDetail(r, signal) {
       h(
         'div',
         'updates',
-        '已有新版',
-        ...b.updates.map((u) => btn(u.title || '查看新版', 'next', () => details(u), 'link')),
+        tr('已有新版'),
+        ...b.updates.map((u) => btn(u.title || tr('查看新版'), 'next', () => details(u), 'link')),
       ),
     );
-  if (b.parent) items.append(btn('查看上一版', 'history', () => details(b.parent), 'link'));
+  if (b.parent) items.append(btn(tr('查看上一版'), 'history', () => details(b.parent), 'link'));
   if (b.tags?.length)
     items.append(h('div', 'tags', ...b.tags.map((tag) => btn(tag, null, () => tagActions(b, tag), 'chip'))));
   const sections = r.offline ? ['页面预览', '书签'] : ['页面预览', '书签', '评论', '磁力'];
@@ -1989,7 +2037,7 @@ async function drawDetail(r, signal) {
       ...sections.map((s) =>
         btn(
           text(
-            s,
+            tr(s),
             (s === '评论' && b.comments?.length) ||
               (s === '书签' && rec.marks?.length) ||
               (s === '磁力' && b.torrentCount) ||
@@ -2007,10 +2055,10 @@ async function drawDetail(r, signal) {
     if (section === '页面预览') renderPreview(r, b, content, AbortSignal.any([signal, sectionScope.signal]));
     if (section === '书签') {
       if (!rec.marks?.length)
-        content.append(empty('mark', '暂无书签', '阅读时按 B，或点击工具栏上的书签图标。'));
+        content.append(empty('mark', tr('暂无书签'), tr('阅读时按 B，或点击工具栏上的书签图标。')));
       else
         content.append(
-          buttons(...rec.marks.map((p) => btn('第 ' + p + ' 页', 'mark', () => read(b, p), 'outline'))),
+          buttons(...rec.marks.map((p) => btn(tr('第 {0} 页', p), 'mark', () => read(b, p), 'outline'))),
         );
     }
     if (section === '评论') renderComments(b, content);
@@ -2026,10 +2074,10 @@ async function drawDetail(r, signal) {
                   'div',
                   'entry',
                   h('strong', '', f.title),
-                  btn('复制磁力', 'link', () => copy(f.magnet), 'outline'),
+                  btn(tr('复制磁力'), 'link', () => copy(f.magnet), 'outline'),
                 ),
               )
-            : [empty('link', '暂无磁力链接')]),
+            : [empty('link', tr('暂无磁力链接'))]),
         );
       } catch (e) {
         if (!signal.aborted && r.section === section) content.replaceChildren(failure(e));
@@ -2052,7 +2100,7 @@ function renderPreview(r, b, content, signal) {
       if (pages.has(x.page)) continue;
       pages.add(x.page);
       const button = h('button', 'preview', cover(x, true), h('span', '', x.page));
-      button.title = '阅读第 ' + x.page + ' 页';
+      button.title = tr('阅读第 {0} 页', x.page);
       button.onclick = () => read(b, x.page);
       body.append(button);
     }
@@ -2079,7 +2127,7 @@ function renderPreview(r, b, content, signal) {
         r.localShown = pages.size;
         return added;
       },
-      '预览',
+      tr('预览'),
     );
     return;
   }
@@ -2094,12 +2142,12 @@ function renderPreview(r, b, content, signal) {
       const detail = await api(b.site).detail(b, b.previewGroups, signal);
       signal.throwIfAborted();
       const fresh = detail.previews.filter((x) => !pages.has(x.page));
-      if (!fresh.length) throw Error('站点未返回新的预览，请重试。');
+      if (!fresh.length) throw Error(tr('站点未返回新的预览，请重试。'));
       b.previews.push(...fresh);
       b.previewGroups++;
       return append(fresh);
     },
-    '预览',
+    tr('预览'),
   );
 }
 
@@ -2120,15 +2168,22 @@ function favoriteFlag(art, b) {
 function favoriteButton(b, art) {
   const saved = isFavorite(b);
   const style = art ? 'option' : saved ? 'active' : 'outline';
-  const button = btn(saved ? '已收藏' : '收藏', 'heart', () => favorite(b, art), 'cloud-favorite ' + style);
+  const button = btn(
+    saved ? tr('已收藏') : tr('收藏'),
+    'heart',
+    () => favorite(b, art),
+    'cloud-favorite ' + style,
+  );
   button.setAttribute('aria-pressed', String(saved));
-  button.title = saved ? text('管理云端收藏', b.favName) : '加入云端收藏';
+  // 默认名称随界面语言变化。站点返回的自定义名称（包括看似默认的名称）始终原样展示。
+  const folder = b.favName || (b.favcat != null ? tr('收藏夹 {0}', b.favcat) : '');
+  button.title = saved ? text(tr('管理云端收藏'), folder) : tr('加入云端收藏');
   return button;
 }
 // 同一画廊可能同时出现在搜索、关注更新与详情的返回栈中。只在内存中同步
 // 站点已确认的状态，不复制备注、持久化分组，或让每张卡片各发一次查询。
 function syncFavorite(b, { favcat, favNames }, art) {
-  const favName = favcat == null ? '' : favNames[favcat] || '收藏夹 ' + favcat;
+  const favName = favcat == null ? '' : favNames[favcat] || '';
   const same = (item) => item?.gid === b.gid && item.token === b.token;
   const sync = (item) => {
     if (same(item)) Object.assign(item, { favcat, favName });
@@ -2148,24 +2203,24 @@ function favorite(b, art) {
   requireLogin(async () => {
     const owner = me;
     const service = api(b.site);
-    const signal = modal('云端收藏', spin('读取收藏夹…'));
+    const signal = modal(tr('云端收藏'), spin(tr('读取收藏夹…')));
     try {
       const info = await service.favoriteInfo(b, signal);
       if (signal.aborted) return;
       // 也处理从网页版改过分组、打开后没有再按保存的情况。
       syncFavorite(b, info, art);
       const names = Object.fromEntries(
-        Array.from({ length: 10 }, (_, i) => [i, info.favNames[i] || '收藏夹 ' + i]),
+        Array.from({ length: 10 }, (_, i) => [i, info.favNames[i] || tr('收藏夹 {0}', i)]),
       );
       const choice = select(names, info.favcat ?? 0);
       const note = h('textarea', 'input');
-      note.placeholder = '收藏备注';
+      note.placeholder = tr('收藏备注');
       note.value = info.note;
       note.maxLength = 200;
       const save = async (cat) => {
         // 写入后不自动重发。即使窗口在途中被关闭，也让站点处理完本次操作，
         // 但绝不把迟到的回执写进另一本画廊或另一账号的界面。
-        const pending = modal('云端收藏', spin('正在提交并核对收藏状态…'));
+        const pending = modal(tr('云端收藏'), spin(tr('正在提交并核对收藏状态…')));
         const expected = cat === -1 ? null : cat;
         try {
           await service.favorite(b, cat, note.value);
@@ -2185,32 +2240,32 @@ function favorite(b, art) {
           dismiss();
           toast(
             saved.favcat !== expected
-              ? '收藏状态与预期不同，请重新检查收藏夹。'
+              ? tr('收藏状态与预期不同，请重新检查收藏夹。')
               : cat === -1
-                ? '已取消云端收藏'
-                : '已更新云端收藏',
+                ? tr('已取消云端收藏')
+                : tr('已更新云端收藏'),
           );
         } catch (e) {
           if (pending.aborted) return;
-          modal('未能确认收藏状态', h('p', 'muted', errorText(e)), [
-            btn('关闭', null, dismiss),
-            btn('重新查看', 'refresh', () => favorite(b, art), 'primary'),
+          modal(tr('未能确认收藏状态'), h('p', 'muted', errorText(e)), [
+            btn(tr('关闭'), null, dismiss),
+            btn(tr('重新查看'), 'refresh', () => favorite(b, art), 'primary'),
           ]);
         }
       };
-      modal('云端收藏', h('div', 'stack', row('收藏夹', choice), note), [
+      modal(tr('云端收藏'), h('div', 'stack', row(tr('收藏夹'), choice), note), [
         info.favcat != null &&
           btn(
-            '取消收藏',
+            tr('取消收藏'),
             'trash',
             () =>
-              modal('取消云端收藏？', h('p', 'muted', titleOf(b)), [
-                btn('取消', null, dismiss),
-                btn('移除', null, () => save(-1), 'danger'),
+              modal(tr('取消云端收藏？'), h('p', 'muted', titleOf(b)), [
+                btn(tr('取消'), null, dismiss),
+                btn(tr('移除'), null, () => save(-1), 'danger'),
               ]),
             'danger',
           ),
-        btn('保存', 'tick', (e) => attempt(() => save(+choice.value), e.currentTarget), 'primary'),
+        btn(tr('保存'), 'tick', (e) => attempt(() => save(+choice.value), e.currentTarget), 'primary'),
       ]);
     } catch (e) {
       if (!signal.aborted) {
@@ -2225,12 +2280,12 @@ function moreActions(b) {
   const rate = () =>
     requireLogin(() => {
       const stars = select(
-        Object.fromEntries(Array.from({ length: 10 }, (_, i) => ['v' + i, (i + 1) / 2 + ' 星'])),
+        Object.fromEntries(Array.from({ length: 10 }, (_, i) => ['v' + i, tr('{0} 星', (i + 1) / 2)])),
         'v7',
       );
-      modal('为画廊评分', row('我的评分', stars), [
+      modal(tr('为画廊评分'), row(tr('我的评分'), stars), [
         btn(
-          '提交评分',
+          tr('提交评分'),
           'star',
           (e) =>
             attempt(async () => {
@@ -2238,19 +2293,19 @@ function moreActions(b) {
               Object.assign(b, value);
               dismiss();
               draw();
-              toast('评分已提交');
+              toast(tr('评分已提交'));
             }, e.currentTarget),
           'primary',
         ),
       ]);
     });
   modal(
-    '更多操作',
+    tr('更多操作'),
     h(
       'div',
       'stack',
       btn(
-        '从头阅读',
+        tr('从头阅读'),
         'book',
         () => {
           dismiss();
@@ -2258,19 +2313,19 @@ function moreActions(b) {
         },
         'option',
       ),
-      btn('评分', 'star', rate, 'option'),
+      btn(tr('评分'), 'star', rate, 'option'),
       btn(
-        '访问统计',
+        tr('访问统计'),
         'rank',
         (e) =>
           attempt(async () => {
             const data = await service.stats(b);
-            modal('访问统计', h('p', '', '总访问量：' + data.visits.toLocaleString()));
+            modal(tr('访问统计'), h('p', '', tr('总访问量：{0}', data.visits.toLocaleString(htmlLocale()))));
           }, e.currentTarget),
         'option',
       ),
       btn(
-        '切换到 ' + names[b.site === 'ex' ? 'eh' : 'ex'] + ' 查看',
+        tr('切换到 {0} 查看', names[b.site === 'ex' ? 'eh' : 'ex']),
         'open',
         () => {
           dismiss();
@@ -2279,10 +2334,10 @@ function moreActions(b) {
         'option',
       ),
       btn(
-        '在新标签打开',
+        tr('在新标签打开'),
         'add',
         () => {
-          if (isManual()) return toast('临时 Cookie 仅在本标签生效。');
+          if (isManual()) return toast(tr('临时 Cookie 仅在本标签生效。'));
           dismiss();
           chrome.webview.postMessage({
             type: 'new_view',
@@ -2293,7 +2348,7 @@ function moreActions(b) {
         'option',
       ),
       btn(
-        '以相同标题搜索',
+        tr('以相同标题搜索'),
         'search',
         () => {
           dismiss();
@@ -2320,7 +2375,7 @@ function tagActions(b, tag) {
           attempt(async () => {
             await fn();
             dismiss();
-            toast('已提交');
+            toast(tr('已提交'));
           }, button),
         );
       },
@@ -2328,13 +2383,13 @@ function tagActions(b, tag) {
     );
   const service = api(b.site);
   modal(
-    '标签',
+    tr('标签'),
     h(
       'div',
       'stack',
       h('strong', '', tag),
       btn(
-        '精确搜索',
+        tr('精确搜索'),
         'search',
         () => {
           dismiss();
@@ -2343,7 +2398,7 @@ function tagActions(b, tag) {
         'option',
       ),
       btn(
-        isSavedTag(tag) ? '取消收藏标签' : '收藏标签',
+        isSavedTag(tag) ? tr('取消收藏标签') : tr('收藏标签'),
         'pin',
         () => {
           dismiss();
@@ -2351,11 +2406,11 @@ function tagActions(b, tag) {
         },
         'option',
       ),
-      ruleButton('blockedTags', tag, '此标签'),
-      action('加入关注标签', 'watch', () => service.addTag(tag)),
-      action('在站点隐藏', 'blind', () => service.addTag(tag, true)),
-      action('投赞成票', 'up', () => service.voteTag(b, tag, true)),
-      action('投反对票', 'caret', () => service.voteTag(b, tag, false)),
+      ruleButton('blockedTags', tag, tr('此标签')),
+      action(tr('加入关注标签'), 'watch', () => service.addTag(tag)),
+      action(tr('在站点隐藏'), 'blind', () => service.addTag(tag, true)),
+      action(tr('投赞成票'), 'up', () => service.voteTag(b, tag, true)),
+      action(tr('投反对票'), 'caret', () => service.voteTag(b, tag, false)),
     ),
   );
 }
@@ -2364,32 +2419,40 @@ async function renderTags(r, body, signal) {
   body.append(spin());
   const tags = await service.myTags(signal);
   if (signal.aborted) return;
-  const field = input('输入完整标签，如 language:chinese');
+  const field = input(tr('输入完整标签，如 language:chinese'));
   const add = (hidden) => (e) =>
     attempt(async () => {
-      if (!field.value.trim()) throw Error('请先填写标签');
+      if (!field.value.trim()) throw Error(tr('请先填写标签'));
       await service.addTag(field.value.trim(), hidden);
       refresh();
     }, e.currentTarget);
   body.replaceChildren(
-    buttons(field, btn('关注', 'watch', add(false), 'primary'), btn('隐藏', 'blind', add(true), 'outline')),
-    h('small', 'muted', '这里管理账号的默认标签组。'),
+    buttons(
+      field,
+      btn(tr('关注'), 'watch', add(false), 'primary'),
+      btn(tr('隐藏'), 'blind', add(true), 'outline'),
+    ),
+    h('small', 'muted', tr('这里管理账号的默认标签组。')),
     ...tags.map((t) =>
       h(
         'div',
         'entry',
         btn(t.tag, 'tag', () => search(toTag(t.tag), true), 'link'),
-        h('span', 'muted', text(t.watched ? '关注中' : null, t.hidden ? '已隐藏' : null, '权重 ' + t.weight)),
+        h(
+          'span',
+          'muted',
+          text(t.watched ? tr('关注中') : null, t.hidden ? tr('已隐藏') : null, tr('权重 {0}', t.weight)),
+        ),
         btn(
           '',
           'trash',
           () =>
-            confirm('移除该标签？', t.tag, '移除', async () => {
+            confirm(tr('移除该标签？'), t.tag, tr('移除'), async () => {
               await service.removeTag(t.id);
               refresh();
             }),
           '',
-          '移除',
+          tr('移除'),
         ),
       ),
     ),
@@ -2400,30 +2463,30 @@ function renderComments(b, content) {
   const post = () =>
     requireLogin(() => {
       const edit = h('textarea', 'input');
-      edit.placeholder = '输入公开评论';
+      edit.placeholder = tr('输入公开评论');
       edit.rows = 6;
       edit.maxLength = 5000;
-      modal('发表评论', h('div', 'stack', h('small', 'muted', '将使用当前账号公开发布。'), edit), [
+      modal(tr('发表评论'), h('div', 'stack', h('small', 'muted', tr('将使用当前账号公开发布。')), edit), [
         btn(
-          '发布',
+          tr('发布'),
           null,
           (e) =>
             attempt(async () => {
               await service.comment(b, edit.value);
               dismiss();
               refresh();
-              toast('已发布');
+              toast(tr('已发布'));
             }, e.currentTarget),
           'primary',
         ),
       ]);
     });
-  content.append(buttons(btn('写评论', 'add', post, 'outline')));
+  content.append(buttons(btn(tr('写评论'), 'add', post, 'outline')));
   const rules = compileRules(prefs);
   const comments = b.comments.filter((c) => !rules.comment(c));
   if (comments.length < b.comments.length)
     content.append(
-      btn('已隐藏 ' + (b.comments.length - comments.length) + ' 条评论', 'blind', blockPanel, 'link'),
+      btn(tr('已隐藏 {0} 条评论', b.comments.length - comments.length), 'blind', blockPanel, 'link'),
     );
   for (const c of comments) {
     const score = h('span', 'score', c.score);
@@ -2443,17 +2506,21 @@ function renderComments(b, content) {
         h(
           'div',
           'bar',
-          h('strong', '', c.author || '匿名'),
+          h('strong', '', c.author || tr('匿名')),
           h('small', 'muted', c.date),
           h('div', 'spacer'),
           c.id > 0 &&
-            buttons(btn('', 'up', vote(true), '', '赞成'), score, btn('', 'caret', vote(false), '', '反对')),
+            buttons(
+              btn('', 'up', vote(true), '', tr('赞成')),
+              score,
+              btn('', 'caret', vote(false), '', tr('反对')),
+            ),
         ),
         h('p', '', c.text),
       ),
     );
   }
-  if (!b.comments.length) content.append(empty('book', '还没有评论'));
+  if (!b.comments.length) content.append(empty('book', tr('还没有评论')));
 }
 
 // 登录信息只从输入控件发送到指定的 Rhai 操作。论坛持久会话由宿主处理，
@@ -2469,9 +2536,9 @@ function setSession(result, raw = '') {
 }
 function logout() {
   confirm(
-    '清除本地会话？',
-    '清除论坛会话和临时 Cookie，不影响收藏、离线文件和个人设置。请同时关闭已打开的原生图集。',
-    '清除会话',
+    tr('清除本地会话？'),
+    tr('清除论坛会话和临时 Cookie，不影响收藏、离线文件和个人设置。请同时关闭已打开的原生图集。'),
+    tr('清除会话'),
     async () => {
       setSession(await invoke({ op: 'logout' }));
       go(path('history'), true);
@@ -2483,31 +2550,31 @@ function account() {
   const quota = h(
     'p',
     'muted',
-    isManual() ? '当前使用临时 Cookie，关闭此标签后失效。' : '使用宿主保存的论坛会话。',
+    isManual() ? tr('当前使用临时 Cookie，关闭此标签后失效。') : tr('使用宿主保存的论坛会话。'),
   );
   modal(
-    '账号',
+    tr('账号'),
     h(
       'div',
       'stack',
-      row('会员编号', h('strong', '', me.member)),
-      row('ExHentai', h('span', '', me.ex ? '已提供 igneous' : '未提供 igneous')),
+      row(tr('会员编号'), h('strong', '', me.member)),
+      row('ExHentai', h('span', '', me.ex ? tr('已提供 igneous') : tr('未提供 igneous'))),
       quota,
       btn(
-        '检查账号与图片配额',
+        tr('检查账号与图片配额'),
         'refresh',
         (e) =>
           attempt(async () => {
             const data = await api('eh').quota();
             quota.textContent = data
-              ? '已用配额：' + data.used + ' / ' + data.total
-              : '站点未提供配额，请检查会话和网络。';
+              ? tr('已用配额：{0} / {1}', data.used, data.total)
+              : tr('站点未提供配额，请检查会话和网络。');
           }, e.currentTarget),
         'option',
       ),
-      btn('更新临时 Cookie', 'user', () => signin('cookie'), 'option'),
+      btn(tr('更新临时 Cookie'), 'user', () => signin('cookie'), 'option'),
     ),
-    [btn('退出登录', null, logout, 'danger'), btn('完成', null, dismiss, 'primary')],
+    [btn(tr('退出登录'), null, logout, 'danger'), btn(tr('完成'), null, dismiss, 'primary')],
   );
 }
 // 登录窗口由宿主独立创建。只依据 init 的能力标记开放入口，不能用版本号猜测，
@@ -2515,45 +2582,46 @@ function account() {
 async function webLogin(signal) {
   // 只翻译宿主的固定错误码，不展示远端正文或带参数的验证网址。
   const messages = {
-    unsupported: '此环境未启用网页登录，请更新 AsakoView 和 WebView2。',
-    unavailable: '无法使用登录窗口，请确认插件数据目录可写。',
-    busy: '已有登录或其他请求正在处理，请稍后再试。',
-    inactive: '请切回 ASV-Hentai 后重新打开登录窗口。',
-    profile_failed: '无法创建临时登录目录，请检查磁盘空间和写入权限。',
-    window_failed: '未能创建登录窗口，请切回 ASV-Hentai 后重试。',
-    proxy_unsupported: '登录窗口无法使用当前代理，请在「设置 → 网络和代理」检查连接方式。',
-    certificate_error: '论坛证书校验失败，已停止登录。请检查网络和系统时间。',
-    browser_failed: '无法打开登录窗口，请检查 WebView2 运行环境。',
-    authentication_failed: '登录窗口无法完成网络认证，请检查代理设置。',
-    navigation_blocked: '登录页跳转到了许可范围以外的地址，已停止登录。',
-    navigation_failed:
+    unsupported: tr('此环境未启用网页登录，请更新 AsakoView 和 WebView2。'),
+    unavailable: tr('无法使用登录窗口，请确认插件数据目录可写。'),
+    busy: tr('已有登录或其他请求正在处理，请稍后再试。'),
+    inactive: tr('请切回 ASV-Hentai 后重新打开登录窗口。'),
+    profile_failed: tr('无法创建临时登录目录，请检查磁盘空间和写入权限。'),
+    window_failed: tr('未能创建登录窗口，请切回 ASV-Hentai 后重试。'),
+    proxy_unsupported: tr('登录窗口无法使用当前代理，请在「设置 → 网络和代理」检查连接方式。'),
+    certificate_error: tr('论坛证书校验失败，已停止登录。请检查网络和系统时间。'),
+    browser_failed: tr('无法打开登录窗口，请检查 WebView2 运行环境。'),
+    authentication_failed: tr('登录窗口无法完成网络认证，请检查代理设置。'),
+    navigation_blocked: tr('登录页跳转到了许可范围以外的地址，已停止登录。'),
+    navigation_failed: tr(
       '论坛登录页未能打开。请检查网络与代理；若遇验证页闪退，请更新到 AsakoView 1.5.0 或更高版本。',
-    commit_failed: '保存登录状态失败，请检查插件数据目录是否可写。',
-    Timeout: '网页登录超时。若验证页一直没有变化，请先检查网络和代理，再重新打开登录窗口。',
+    ),
+    commit_failed: tr('保存登录状态失败，请检查插件数据目录是否可写。'),
+    Timeout: tr('网页登录超时。若验证页一直没有变化，请先检查网络和代理，再重新打开登录窗口。'),
   };
   let done;
   try {
     done = await invoke({ op: 'web_login' }, { signal, timeoutMs: 300000 });
   } catch (e) {
     if (signal.aborted || e.message === 'cancelled') throw e;
-    throw Error(messages[e.message] || '网页登录没有完成，请重新打开登录窗口。');
+    throw Error(messages[e.message] || tr('网页登录没有完成，请重新打开登录窗口。'));
   }
   signal.throwIfAborted();
-  if (done?.ok !== true) throw Error('网页登录尚未完成。');
+  if (done?.ok !== true) throw Error(tr('网页登录尚未完成。'));
   // 等宿主提交之后再读状态，不将“窗口已打开”或“已通过验证”当作登录成功。
   return invoke({ op: 'status', cookie: '' }, { signal });
 }
 function signin(mode = supportsWebLogin ? 'web' : 'password') {
   const web = mode === 'web',
     cookieMode = mode === 'cookie';
-  const name = input('论坛用户名'),
-    password = input('论坛密码', '', 'password'),
-    cookie = input('粘贴 Cookie', '', 'password');
+  const name = input(tr('论坛用户名')),
+    password = input(tr('论坛密码'), '', 'password'),
+    cookie = input(tr('粘贴 Cookie'), '', 'password');
   password.autocomplete = 'new-password';
   cookie.autocomplete = 'new-password';
   const methods = [
-    ...(supportsWebLogin ? [['web', '网页登录']] : []),
-    ['password', '账号密码'],
+    ...(supportsWebLogin ? [['web', tr('网页登录')]] : []),
+    ['password', tr('账号密码')],
     ['cookie', 'Cookie'],
   ];
   const content = h(
@@ -2576,7 +2644,9 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
       h(
         'p',
         'muted',
-        '验证页可能会自动刷新，请稍候。进入论坛后登录，想在重启后保持登录请勾选「记住我」。成功后窗口自动关闭，无需复制 Cookie。',
+        tr(
+          '验证页可能会自动刷新，请稍候。进入论坛后登录，想在重启后保持登录请勾选「记住我」。成功后窗口自动关闭，无需复制 Cookie。',
+        ),
       ),
     );
   } else if (cookieMode) {
@@ -2586,21 +2656,21 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
         'p',
         'muted',
         me.loggedIn && !isManual()
-          ? '使用当前论坛账号时，可只填 igneous=值 来补充 Ex 会话。临时 Cookie 仅在此标签有效。'
-          : '请填入 ipb_member_id=编号; ipb_pass_hash=值。Ex 可追加 igneous=值。仅在此标签有效。',
+          ? tr('使用当前论坛账号时，可只填 igneous=值 来补充 Ex 会话。临时 Cookie 仅在此标签有效。')
+          : tr('请填入 ipb_member_id=编号; ipb_pass_hash=值。Ex 可追加 igneous=值。仅在此标签有效。'),
       ),
-      btn('在系统浏览器打开论坛', 'open', () => attempt(() => invoke({ op: 'forum' })), 'option'),
-      h('small', 'muted', '系统浏览器不会自动同步登录状态。请勿向他人发送 Cookie。'),
+      btn(tr('在系统浏览器打开论坛'), 'open', () => attempt(() => invoke({ op: 'forum' })), 'option'),
+      h('small', 'muted', tr('系统浏览器不会自动同步登录状态。请勿向他人发送 Cookie。')),
     );
   } else {
     content.append(
       name,
       password,
-      h('p', 'muted', '使用论坛账号登录。AsakoView 加密保存登录状态，不保存密码。'),
+      h('p', 'muted', tr('使用论坛账号登录。AsakoView 加密保存登录状态，不保存密码。')),
     );
   }
-  const reset = !me.loggedIn && btn('清除本地会话', null, logout, 'link reset-login');
-  const label = web ? '打开登录窗口' : cookieMode ? '载入 Cookie' : '登录';
+  const reset = !me.loggedIn && btn(tr('清除本地会话'), null, logout, 'link reset-login');
+  const label = web ? tr('打开登录窗口') : cookieMode ? tr('载入 Cookie') : tr('登录');
   const submit = btn(
     label,
     null,
@@ -2608,14 +2678,14 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
       attempt(async () => {
         problem('');
         const raw = cookieMode ? cookie.value.trim() : '';
-        if (cookieMode && !raw) throw Error('请填写 Cookie。');
+        if (cookieMode && !raw) throw Error(tr('请填写 Cookie。'));
         if (mode === 'password' && (!name.value.trim() || !password.value)) {
-          throw Error('请填写论坛用户名和密码。');
+          throw Error(tr('请填写论坛用户名和密码。'));
         }
         // 同一时刻只允许一种登录方式。取消按钮、Esc 和关窗都会中止本次调用。
         content.inert = true;
         if (reset) reset.disabled = true;
-        submit.textContent = web ? '等待网页登录…' : '正在登录…';
+        submit.textContent = web ? tr('等待网页登录…') : tr('正在登录…');
         try {
           let result;
           if (web) {
@@ -2629,19 +2699,19 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
             result = await invoke(data, { signal });
           }
           if (signal.aborted) return;
-          if (!result?.loggedIn) throw Error('未识别到完整的登录信息。');
+          if (!result?.loggedIn) throw Error(tr('未识别到完整的登录信息。'));
           setSession(result, raw);
           dismiss();
           navigation();
           refresh();
-          toast(cookieMode ? '已载入临时 Cookie，请在账号中检查配额。' : '已登录');
+          toast(cookieMode ? tr('已载入临时 Cookie，请在账号中检查配额。') : tr('已登录'));
         } catch (e) {
           if (signal.aborted || (web && e.message === 'cancelled')) return;
-          if (errorText(e).startsWith('论坛要求网页验证')) {
+          if (errorReason(e).startsWith('论坛要求网页验证')) {
             throw Error(
               supportsWebLogin
-                ? '论坛要求网页验证。请切换到「网页登录」，在官方页面完成验证。'
-                : '论坛要求网页验证。此版 AsakoView 不支持内置登录窗，请切换到「Cookie」使用系统浏览器。',
+                ? tr('论坛要求网页验证。请切换到「网页登录」，在官方页面完成验证。')
+                : tr('论坛要求网页验证。此版 AsakoView 不支持内置登录窗，请切换到「Cookie」使用系统浏览器。'),
             );
           }
           throw e;
@@ -2653,9 +2723,9 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
       }, submit),
     'primary',
   );
-  const signal = modal(me.loggedIn ? '更新临时 Cookie' : '登录 E-Hentai', content, [
+  const signal = modal(me.loggedIn ? tr('更新临时 Cookie') : tr('登录 E-Hentai'), content, [
     reset,
-    btn('取消', null, dismiss),
+    btn(tr('取消'), null, dismiss),
     submit,
   ]);
   // dialog 关闭后节点仍存在。未提交就取消或切换方式时也要清空输入。
@@ -2674,7 +2744,7 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
 }
 function network() {
   const mode = select(
-    { system: '跟随系统', direct: '直连', custom: '自定义代理' },
+    { system: tr('跟随系统'), direct: tr('直连'), custom: tr('自定义代理') },
     !prefs.proxy ? 'system' : prefs.proxy === 'direct' ? 'direct' : 'custom',
   );
   const addr = input('http://127.0.0.1:7890', mode.value === 'custom' ? prefs.proxy : '');
@@ -2683,18 +2753,18 @@ function network() {
   };
   mode.onchange();
   modal(
-    '网络设置',
+    tr('网络设置'),
     h(
       'div',
       'stack',
-      row('连接方式', mode),
+      row(tr('连接方式'), mode),
       addr,
-      h('p', 'muted', '仅影响本扩展。自定义代理支持 HTTP 或 HTTPS CONNECT，不含账号、密码和路径。'),
+      h('p', 'muted', tr('仅影响本扩展。自定义代理支持 HTTP 或 HTTPS CONNECT，不含账号、密码和路径。')),
     ),
     [
-      btn('取消', null, dismiss),
+      btn(tr('取消'), null, dismiss),
       btn(
-        '保存',
+        tr('保存'),
         'tick',
         (e) =>
           attempt(() => {
@@ -2702,7 +2772,7 @@ function network() {
               mode.value === 'system' ? '' : mode.value === 'direct' ? 'direct' : addr.value.trim();
             if (mode.value === 'custom') {
               if (!/^https?:\/\/[^\s/?#@\\]+$/i.test(proxy) || !URL.canParse(proxy))
-                throw Error('请填写完整的代理地址，不含口令和路径。');
+                throw Error(tr('请填写完整的代理地址，不含口令和路径。'));
             }
             configure({ proxy });
             dismiss();
@@ -2718,98 +2788,140 @@ function clearHistory(includeSearch = false) {
   if (includeSearch) put('search', null);
   draw();
 }
-function settings() {
+// 改语言不重载 WebView，避免打断下载、临时登录与路由栈。输入框还未提交的字词
+// 也要保留；正在阅读或编辑的其它窗口在退出当前操作后更新。
+function redrawPreferences() {
+  const query = $('#query')?.value;
+  toolbar();
+  if (query != null) $('#query').value = query;
+  draw();
+}
+function refreshLanguage() {
+  if (!here || stopReading) return;
+  here.scroll = page.scrollTop;
+  localize();
+  closeSuggestions();
+  navigation();
+  redrawPreferences();
+}
+function requestLanguageUpdate() {
+  if (stopReading || $('#dialog').open) languagePending = true;
+  else refreshLanguage();
+}
+$('#dialog').addEventListener('close', () => {
+  if (languagePending && !stopReading) refreshLanguage();
+});
+window.addEventListener('languagechange', () => {
+  if (!prefs.uiLanguage || prefs.uiLanguage === 'auto') requestLanguageUpdate();
+});
+function settings(relabel = false) {
   const openedAt = here;
   const opt = (key, values) =>
     select(values, prefs[key], (v) => configure({ [key]: typeof prefs[key] === 'number' ? Number(v) : v }));
   const flag = (key, t) => check(t, prefs[key], (v) => configure({ [key]: v }));
-  const usage = h('span', '', '正在统计…');
-  const pagesUsed = h('span', '', '正在统计…');
+  const usage = h('span', '', tr('正在统计…'));
+  const pagesUsed = h('span', '', tr('正在统计…'));
   pageUsage()
     .then(({ count, bytes }) => {
-      pagesUsed.textContent = count + ' 页，约 ' + (bytes / 1048576).toFixed(1) + ' MB，不含主动下载';
+      pagesUsed.textContent = tr('{0} 页，约 {1} MB，不含主动下载', count, (bytes / 1048576).toFixed(1));
     })
     .catch(() => {
-      pagesUsed.textContent = '当前无法统计本地书页';
+      pagesUsed.textContent = tr('当前无法统计本地书页');
     });
   coverUsage()
     .then(({ count, bytes }) => {
-      usage.textContent = count + ' 张，约 ' + (bytes / 1048576).toFixed(1) + ' MB';
+      usage.textContent = tr('{0} 张，约 {1} MB', count, (bytes / 1048576).toFixed(1));
     })
     .catch(() => {
-      usage.textContent = '当前无法统计本地封面';
+      usage.textContent = tr('当前无法统计本地封面');
     });
   const clear = () =>
     confirm(
-      '清除临时图片？',
-      '会清除封面和在线阅读缓存。下载管理中的作品（包括未完成的任务）会保留。',
-      '清理',
+      tr('清除临时图片？'),
+      tr('会清除封面和在线阅读缓存。下载管理中的作品（包括未完成的任务）会保留。'),
+      tr('清理'),
       async () => {
         resetScope();
         resetMetadata();
         await clearCache();
-        toast('已清理缓存');
+        toast(tr('已清理缓存'));
         draw();
       },
     );
+  const language = select(
+    { auto: tr('跟随系统'), zh: '简体中文', ja: '日本語', en: 'English' },
+    prefs.uiLanguage || 'auto',
+    (uiLanguage) => {
+      configure({ uiLanguage });
+      refreshLanguage();
+      settings(true);
+    },
+  );
+  language.id = 'ui-language';
   const content = h(
     'div',
     'preferences',
+    row(tr('界面语言'), language),
     group(
-      '站点与账号',
+      tr('站点与账号'),
       siteButtons(),
       buttons(
-        btn('账号与图片配额', 'user', account, 'outline'),
-        btn('网络和代理', 'settings', network, 'outline'),
-        btn('全局屏蔽', 'blind', blockPanel, 'outline'),
+        btn(tr('账号与图片配额'), 'user', account, 'outline'),
+        btn(tr('网络和代理'), 'settings', network, 'outline'),
+        btn(tr('全局屏蔽'), 'blind', blockPanel, 'outline'),
       ),
     ),
     group(
-      '书库',
+      tr('书库'),
       row(
-        '打开时显示',
+        tr('打开时显示'),
         opt('start', {
-          home: '最新发布',
-          popular: '热门',
-          favorites: '云端收藏',
-          watched: '关注更新',
-          history: '阅读历史',
-          downloads: '下载管理',
+          home: tr('最新发布'),
+          popular: tr('热门'),
+          favorites: tr('云端收藏'),
+          watched: tr('关注更新'),
+          history: tr('阅读历史'),
+          downloads: tr('下载管理'),
         }),
       ),
-      row('封面尺寸', opt('size', { 145: '小', 174: '中', 210: '大' })),
-      flag('japanese', '优先使用日文标题'),
-      flag('suggest', '输入时向站点查询标签建议'),
+      row(tr('封面尺寸'), opt('size', { 145: tr('小'), 174: tr('中'), 210: tr('大') })),
+      flag('japanese', tr('优先使用日文标题')),
+      flag('suggest', tr('输入时向站点查询标签建议')),
     ),
     group(
-      '阅读',
-      row('默认排版', opt('layout', { single: '单页', double: '双页', strip: '条漫' })),
-      row('适应方式', opt('fit', { contain: '整页', width: '适宽', actual: '原始大小' })),
-      row('画布', opt('paper', { dark: '深色', light: '浅色', theme: '跟随主题' })),
+      tr('阅读'),
+      row(tr('默认排版'), opt('layout', { single: tr('单页'), double: tr('双页'), strip: tr('条漫') })),
+      row(tr('适应方式'), opt('fit', { contain: tr('整页'), width: tr('适宽'), actual: tr('原始大小') })),
+      row(tr('画布'), opt('paper', { dark: tr('深色'), light: tr('浅色'), theme: tr('跟随主题') })),
       row(
-        '预读',
+        tr('预读'),
         opt(
           'preload',
-          Object.fromEntries(Array.from({ length: 31 }, (_, i) => [i, i ? i + ' 页' : '不预读'])),
+          Object.fromEntries(Array.from({ length: 31 }, (_, i) => [i, i ? pageCount(i) : tr('不预读')])),
         ),
-        '较大的预读范围会增加流量和站点配额消耗',
+        tr('较大的预读范围会增加流量和站点配额消耗'),
       ),
       row(
-        '原生图集分段大小',
-        opt('nativeSize', { 1: '每次 1 页', 3: '每次 3 页', 5: '每次 5 页', 10: '每次 10 页' }),
+        tr('原生图集分段大小'),
+        opt('nativeSize', {
+          1: tr('每次 1 页'),
+          3: tr('每次 3 页'),
+          5: tr('每次 5 页'),
+          10: tr('每次 10 页'),
+        }),
       ),
-      flag('rtl', '从右向左翻页'),
-      flag('soloCover', '双页时单独显示封面'),
-      flag('original', '优先原图（需要权限，可能消耗更多配额）'),
+      flag('rtl', tr('从右向左翻页')),
+      flag('soloCover', tr('双页时单独显示封面')),
+      flag('original', tr('优先原图（需要权限，可能消耗更多配额）')),
     ),
-    group('下载路径', downloadLocation()),
+    group(tr('下载路径'), downloadLocation()),
     group(
-      '隐私与存储',
-      flag('history', '记录阅读与搜索历史'),
-      flag('hidden', '隐藏封面和预览图'),
+      tr('隐私与存储'),
+      flag('history', tr('记录阅读与搜索历史')),
+      flag('hidden', tr('隐藏封面和预览图')),
       allBooks().some((r) => r.shelf) &&
         btn(
-          '查看旧版收藏记录',
+          tr('查看旧版收藏记录'),
           'history',
           () => {
             dismiss();
@@ -2818,7 +2930,7 @@ function settings() {
           'option',
         ),
       row(
-        '在线阅读缓存',
+        tr('在线阅读缓存'),
         opt('cacheMB', {
           256: '256 MB',
           512: '512 MB',
@@ -2833,7 +2945,7 @@ function settings() {
         pagesUsed,
       ),
       row(
-        '封面与预览缓存',
+        tr('封面与预览缓存'),
         opt('coverMB', {
           16: '16 MB',
           32: '32 MB',
@@ -2848,35 +2960,40 @@ function settings() {
         usage,
       ),
       buttons(
-        btn('清除缓存', 'trash', clear, 'outline'),
+        btn(tr('清除缓存'), 'trash', clear, 'outline'),
         btn(
-          '清空历史',
+          tr('清空历史'),
           'history',
           () =>
-            confirm('清空阅读和搜索历史？', '下载、收藏和书签不受影响。', '清空', () => clearHistory(true)),
+            confirm(tr('清空阅读和搜索历史？'), tr('下载、收藏和书签不受影响。'), tr('清空'), () =>
+              clearHistory(true),
+            ),
           'outline',
         ),
       ),
     ),
   );
   modal(
-    '设置',
+    tr('设置'),
     content,
     [
-      h('small', 'muted', 'ASV-Hentai 1.5.1 · 推荐 AsakoView 1.6.0+'),
+      h('small', 'muted', tr('ASV-Hentai 1.6.0 · 推荐 AsakoView 1.6.0+')),
       h('div', 'spacer'),
-      btn('完成', 'tick', dismiss, 'primary'),
+      btn(tr('完成'), 'tick', dismiss, 'primary'),
     ],
     true,
   );
+  if (relabel === true) {
+    language.focus({ preventScroll: true });
+    return;
+  }
   $('#dialog').addEventListener(
     'close',
     () => {
       trimCache();
       // 设置中直接切站或退出时，路由已重建页面，无需取消新请求再加载一次。
       if (here !== openedAt) return;
-      toolbar();
-      draw();
+      redrawPreferences();
     },
     { once: true },
   );
@@ -2930,8 +3047,12 @@ window.addEventListener('storage', async (e) => {
     return;
   }
   if (e.key === 'shiori.1.prefs' && here) {
-    // 不接管另一窗口的站点和滚动状态。只让“全局”规则与历史隐私立即同步。
+    // 不接管另一窗口的站点和滚动状态。同步全局规则、历史隐私与界面语言。
     const saved = get('prefs', {});
+    if (saved.uiLanguage !== prefs.uiLanguage) {
+      prefs.uiLanguage = saved.uiLanguage;
+      requestLanguageUpdate();
+    }
     const keys = [...Object.keys(ruleFields), 'blockEnabled', 'blockLocal'];
     const changed = keys.some((k) => prefs[k] !== saved[k]);
     prefs.history = saved.history !== false;
@@ -2958,22 +3079,26 @@ window.addEventListener('storage', async (e) => {
   }
   stack = [];
   me = {};
+  // 强制关书不经过阅读器的 close 回调。在新路由绘制前应用延迟的语言变更，
+  // 避免重新绘制已退出账号的页面，也不必再等下一次弹窗关闭。
+  if (languagePending) localize();
   go(path('history'), true);
   await attempt(async () => {
     me = await invoke({ op: 'status' });
     sessionCookie('', me.member);
     navigation();
   });
-  toast('登录状态已改变，下载已暂停。');
+  toast(tr('登录状态已改变，下载已暂停。'));
 });
 const context = await window.ready;
+localize();
 const supportsWebLogin = context?.capabilities?.web_login === true;
 if (!context) {
   document.body.prepend(
     empty(
       'book',
-      '请在 AsakoView 1.3.2 或更新版本中使用',
-      '在「设置 → 插件与 Mod → 本地插件」导入 ZIP 并启用。',
+      tr('请在 AsakoView 1.3.2 或更新版本中使用'),
+      tr('在「设置 → 插件与 Mod → 本地插件」导入 ZIP 并启用。'),
     ),
   );
 } else {

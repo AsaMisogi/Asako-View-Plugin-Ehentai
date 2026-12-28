@@ -107,6 +107,9 @@
   min-width: 44px;
   padding-inline: 9px;
 }
+.er-top .er-segment svg {
+  display: none;
+}
 .er-line {
   width: 1px;
   height: 18px;
@@ -390,6 +393,7 @@
 .er-number {
   margin-inline: 2px 6px;
   letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 .er-number input {
   height: 28px;
@@ -440,6 +444,11 @@
   font-size: 14px;
   margin-bottom: 8px;
 }
+/* 英文和日文的菜单项较长。面板宽度随语言变化，窄窗则只让文字换行，
+   保持滚动条、勾选框和快捷键的可读尺寸。 */
+.er-reader:not(:lang(zh)) .er-panel {
+  width: min(358px, calc(100% - 24px));
+}
 .er-row {
   display: flex;
   align-items: center;
@@ -456,20 +465,26 @@
 .er-row input[type='checkbox'] {
   width: 17px;
   height: 17px;
+  flex: none;
 }
 .er-row output {
   width: 25px;
+  flex: none;
   text-align: right;
   color: var(--muted);
 }
 .er-keys {
   display: grid;
-  grid-template-columns: auto auto;
   row-gap: 7px;
   color: var(--muted);
   border-top: 1px solid var(--line);
   padding-top: 12px;
   margin-top: 8px;
+}
+.er-keys > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
 }
 .er-keys span:nth-child(even) {
   text-align: right;
@@ -490,7 +505,10 @@
   bottom: 78px;
   border-radius: 9px;
   padding: 7px 14px;
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  text-align: center;
+  text-wrap: balance;
   pointer-events: none;
   animation: er-in 120ms ease-out;
 }
@@ -548,6 +566,25 @@
     visibility: hidden;
   }
 }
+@media (max-width: 460px) {
+  /* 紧凑模式下保留各按钮的完整标题和无障碍标签，只把排版名称换成图标。 */
+  .er-reader:not(:lang(zh)) .er-top .er-segment span {
+    display: none;
+  }
+  .er-reader:not(:lang(zh)) .er-top .er-segment svg {
+    display: block;
+  }
+}
+@media (max-width: 380px) {
+  .er-reader:not(:lang(zh)) .er-options .er-row:first-of-type {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .er-reader:not(:lang(zh)) .er-row input[type='range'] {
+    width: 38%;
+    min-width: 56px;
+  }
+}
 @media (max-width: 420px) {
   .er-reader [data-r='actual'],
   .er-reader [data-r='width'] {
@@ -570,6 +607,13 @@
   }
   .er-reader [data-r='contain'] {
     display: none;
+  }
+  .er-reader .er-bottom button:not([data-r='reset'], [data-jump]) {
+    min-width: 28px;
+    padding-inline: 5px;
+  }
+  .er-number {
+    margin-inline: 0;
   }
   .er-row input[type='range'] {
     width: 40%;

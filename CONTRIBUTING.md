@@ -1,0 +1,44 @@
+# 开发与发布 ASV-Hentai
+
+[使用指南](README.md) · [Asako View 扩展开发文档](https://github.com/AsaMisogi/Asako-View/blob/main/docs/PLUGINS.md)
+
+本插件使用 Asako View API 2，运行文件位于仓库根目录，不需要构建前端。只测试本地界面时，可在「本地插件」导入插件 ZIP。请用独立测试配置，避免影响日常使用的书架和账号。
+
+## 从哪里改
+
+| 功能 | 文件 |
+| --- | --- |
+| 市场信息、EH 图标、原生动作和网络请求 | `plugin.toml`、`eh.svg`、`main.rhai` |
+| 界面入口、主题、导航与账号 | `index.html`、`boot.js`、`app.js`、`ui.js`、`style.css` |
+| 语言选择、书库文案、错误提示 | `i18n.js`、`messages.js`、`errors.js` |
+| 站点解析、书架、预览缓存和下载 | `site.js`、`library.js` |
+| 搜索、收藏排序、屏蔽规则 | `search.js`、`favorites.js`、`rules.js` 及相应样式 |
+| 阅读器、预读、滚动和键盘 | `reader.js`、`reader.css` |
+
+- **翻译**：中文原文为键，译文按英文、日文排列。搜索、收藏、阅读器等模块就近维护自己的词条。动态值用 `{0}`、`{1}` 占位。只翻译界面，不翻译书名、用户输入、标签或文件路径。逻辑判断使用原始值，不能依赖译文。
+- **登录**：`web_login` 只返回登录动作，不在处理器内提前清空会话，否则宿主提交时会报 `stale_session`。成功后用 `status` 复读状态，不向页面回传登录 Cookie。账号变更时停止旧请求并清除旧会话引用。
+- **收藏**：宿主支持 `capture_session` 时，按站点和账号隔离收藏排序偏好，含重定向响应。只从同源会话读取允许的字段。临时 Cookie 和未声明此能力的宿主不走捕获逻辑。不要向图片节点转发论坛凭据。
+
+## 离线测试
+
+Windows 下把 Asako View 1.6.0 源码放在同级的 `Asako-View` 目录。需要 Edge、Node.js 22、Python 3.11+、与宿主匹配的 Rust 工具链及本机已缓存的依赖。以下命令在插件根目录运行：
+
+```powershell
+npm install --prefix .work --no-audit --no-fund jsdom@26 playwright-core@1.54.2
+python tests/host.py
+node --test tests/*.test.mjs
+python pack.py --check
+# 有上个版本的 ZIP 时，同时检查本地升级和切换到市场来源：
+python pack.py --check --upgrade-from ASV-Hentai-1.5.1.zip
+```
+
+测试在 `.work` 中编译宿主插件运行时和安装、路径、市场校验逻辑，使用临时目录和合成数据。覆盖安装、取消登录、保存与恢复会话、退出、目录直存、缓存迁移、原生图集和阅读交互。系统目录选择、资源管理器和在线响应由测试替身提供。真实网页登录与站点权限需另行手动验证。
+
+界面测试会把三语演示图保存到 `.work/demo-*.png`。更新指南时只挑选已检查的演示图放入 `docs/images/`，并在三份指南中标明虚构数据。不要提交个人记录、凭据、`.work` 或本地 ZIP。
+
+## 打包与市场收录
+
+1. 保持 `plugin.toml` 的 `id` 不变，递增 `version`，同步设置中的版本文案。新增运行文件和说明图时更新 `pack.py` 白名单。
+2. 运行 `python pack.py` 生成可直接导入的 ZIP。发布前按上面的步骤加 `--check`，检查本地包和模拟 GitHub 单层目录包。市场限制为压缩前、后分别不超过 16 MiB，最多 512 项。
+3. 在默认分支根目录提交清单和可直接运行的文件。仓库公开后可在「插件市场 → 识别仓库」输入 `AsaMisogi/Asako-View-Plugin-Ehentai`。
+4. 在 GitHub 仓库 **About → Topics** 中添加 [asakoview-plugin](https://github.com/topics/asakoview-plugin)。公开主题页收录后，在市场点「探索发现」并搜索 `ASV-Hentai`。私有仓库不会进入公开搜索。
