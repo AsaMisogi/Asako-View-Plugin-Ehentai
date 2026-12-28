@@ -408,6 +408,9 @@ textarea {
   font-weight: 600;
 }
 .rail-footer { border-top: 1px solid var(--edge); padding: 7px 0; gap: 6px; }
+/* 侧栏只占一行，完整名称可在账号面板阅读。 */
+.rail-footer .btn:not(.square) { min-width: 0; }
+.account-name { min-width: 0; max-width: 62%; text-align: end; overflow-wrap: anywhere; }
 .rail-footer .square { color: var(--ink); }
 .badge:not(:empty) {
   margin-left: auto;
@@ -663,14 +666,24 @@ textarea {
   background: #aa3145de;
 }
 .flag svg, .cloud-favorite[aria-pressed='true'] svg { fill: currentColor; }
+/* 封面底部阅读进度条配整宽暗色底轨，避免刚起步的短进度段在圆角处被误看成描边瑕疵。 */
+.cover:has(> .progress)::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 4px;
+  background: rgba(12, 14, 18, 0.42);
+  pointer-events: none;
+  z-index: 1;
+}
 .progress {
   position: absolute;
   bottom: 0;
   height: 4px;
   background: var(--accent);
-  box-shadow: 0 0 0 1px #ffffff70;
   border-radius: 0 3px 3px 0;
   left: 0;
+  z-index: 1;
 }
 .caption { padding: 11px 2px 0; min-width: 0; }
 .caption strong, .row-title {
@@ -713,6 +726,29 @@ textarea {
 .list .meta { justify-content: flex-start; gap: 10px; }
 .list .pages { font-size: 11px; right: 5px; bottom: 5px; }
 .list .by { overflow-wrap: anywhere; }
+/* 详情区与操作区并列：列表恢复横排，网格在封面和两行标题下提供独立操作。 */
+.history-item { min-width: 0; }
+.history-item .tile { width: 100%; }
+.history-item .caption { gap: 5px; }
+.history-item .meta { margin-top: 0; }
+.history-item time { white-space: nowrap; }
+.list .history-item .tile {
+  flex: 1 1 200px;
+  align-self: center;
+  padding: 0;
+  margin: 0;
+  background: none;
+}
+.list .history-item :is(.meta, .pages), .grid .history-item small { display: none; }
+.grid .history-item .actions { margin-top: 10px; gap: 5px; }
+.grid .history-item .outline {
+  flex: 1;
+  padding-inline: 4px;
+  gap: 4px;
+  color: var(--accent-ink);
+}
+.grid .history-item .square { color: var(--muted); }
+.history-item .square:hover { color: color-mix(in srgb, #d3483f, var(--ink) 25%); }
 /* 升序补页时禁用浏览器自动的底部锚定，避免滚动哨兵连抓所有剩余收藏。 */
 #page:has(.favorite-sort) { overflow-anchor: none; }
 .stream-end {
@@ -1061,21 +1097,26 @@ dialog::backdrop {
   animation: appear 145ms var(--ease);
 }
 .modal {
+  /* 标题与正文使用同一层实色表面；边距只在此处定义，窄窗也不会留下内嵌白块。 */
+  --modal-pad: 23px;
+  background: var(--elevated);
+  backdrop-filter: none;
   position: relative;
   border-radius: var(--r-xl);
   overscroll-behavior: contain;
   max-height: 90dvh;
   overflow: auto;
-  padding: 0 23px 21px;
+  padding: 0 var(--modal-pad) 21px;
   animation: pop 170ms var(--ease-spring);
 }
 .modal > header {
   position: sticky;
   z-index: 1;
   top: 0;
-  background: var(--glass);
-  backdrop-filter: var(--frost);
-  padding: 16px 0 13px;
+  background: var(--elevated);
+  margin-inline: calc(-1 * var(--modal-pad));
+  padding: 16px var(--modal-pad) 13px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
   margin-bottom: 4px;
   flex-wrap: nowrap;
 }
@@ -1343,7 +1384,7 @@ dialog::backdrop {
     width: 100%;
   }
   .modal {
-    padding-inline: 16px;
+    --modal-pad: 16px;
   }
   input[type='number'].input {
     width: 80px;
@@ -1370,7 +1411,9 @@ dialog::backdrop {
   #shell { --pad: 10px; }
   .cards.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .caption strong { font-size: 14px; }
-  .modal { padding-inline: 12px; }
+}
+@media (max-width: 350px) {
+  .modal { --modal-pad: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

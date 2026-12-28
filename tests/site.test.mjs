@@ -67,6 +67,21 @@ test('补全元数据校验 gid 和令牌，站点乱序、缺项时不串书', 
 });
 const path = '/g/42/01bcde93ab/';
 const site = (html, name = 'eh') => new Site(name, async () => html);
+
+// 用户中心的额度与是否能重置无关，特别要保留零用量。
+test('图片配额：无按钮、连续 strong、重置按钮变体、纯文字及无效上限', async () => {
+  const quota = (content) => site('<div class="homebox"><p><strong>1</strong><strong>2</strong></p></div>' +
+    '<div class="homebox">' + content + '</div>').quota();
+  assert.deepEqual(await quota('<h2>Image Limits</h2><p><strong>2</strong><strong>500</strong></p>' +
+    '<p>You are currently at <strong>0</strong> towards a limit of <strong>5,000</strong>.</p>'),
+    {used:0,total:5000});
+  for (const marker of ['<input value="Reset Limit">', '<input name="reset_imagelimit">', '<h2>Image Limits</h2>'])
+    assert.deepEqual(await quota('<p><strong>1,001</strong> / <strong>5,000</strong></p>' + marker),
+      {used:1001,total:5000});
+  assert.deepEqual(await quota('You are currently at 42 towards a limit of 5,000.'), {used:42,total:5000});
+  assert.equal(await quota('You are currently at 0 towards a limit of 0.'), null);
+  assert.equal(await quota('<p><strong>3</strong><strong>6</strong></p>'), null);
+});
 const compact = `
   <html><head><base href="https://not-eh.invalid"></head><body>
   <div class="searchtext">Found 4,200 results.</div>

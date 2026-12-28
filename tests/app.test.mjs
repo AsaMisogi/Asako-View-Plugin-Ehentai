@@ -59,7 +59,7 @@ const detail = `<h1 id="gn">${titles[0]}</h1><h1 id="gj">夏の終わり</h1>
 <div id="taglist"><div id="td_artist:atelier"></div><div id="td_language:chinese"></div><div id="td_other:artbook"></div></div>
 <div id="gdt">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<a href="/s/afecef1234/1-${n}"><img src="https://ehgt.org/t/${n}.jpg"></a>`).join('')}</div>`;
 const file = async (name) => readFile(name, 'utf8');
-async function mount(t, web = false, shared = false, legacy = false, language = 'zh-CN') {
+async function mount(t, web = false, shared = false, legacy = false, language = 'zh-CN', restored = false) {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());
   const tab = await browser.newPage({ locale: language, viewport: { width: 1220, height: 820 } });
@@ -101,7 +101,7 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
   await tab.waitForLoadState('domcontentloaded');
   const initHost = () =>
     tab.evaluate(
-      ({ colors, list, detail, web, shared }) => {
+      ({ colors, list, detail, web, shared, restored }) => {
         const port = window.chrome.webview;
         const dispatch = (window.send = (data) => port.dispatchEvent(new MessageEvent('message', { data })));
         const sample = (n) => {
@@ -131,7 +131,9 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
         };
         const cache = new Map();
         window.calls = [];
-        let signedIn = false,
+        // 模拟已恢复会话，故意扣住首个名称回复，确保首屏和面板都不等待论坛。
+        window.holdProfile = restored;
+        let signedIn = restored,
           pending,
           favorite = null;
         window.signOutElsewhere = () => {
@@ -189,7 +191,18 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
             return;
           }
           let data = null;
+          if (m.op === 'profile') {
+            // 用 DOM 信号等待请求，不依赖受页面 CSP 限制的轮询表达式。
+            document.documentElement.dataset.profiles = window.calls.filter(c=>c.op==='profile').length;
+            data = {member:m.member,name:m.cookie ? '临时读者' : '山岸 · Haru'};
+            if (window.holdProfile) {
+              window.finishProfile = (name, error) => dispatch({type:'reply',id,data:{...data,name},error});
+              return;
+            }
+          }
           if (m.op === 'text') data = m.url.includes('/g/') ? detail : list;
+          if (m.url === 'https://e-hentai.org/home.php') data =
+            '<div class="homebox"><p>You are currently at <strong>0</strong> towards a limit of <strong>5,000</strong>.</p></div>';
           if (m.op === 'text' && window.autoPages) {
             const url = new URL(m.url);
             if (url.pathname === '/' && url.searchParams.has('next')) {
@@ -342,7 +355,7 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
           capabilities: { web_login: web, read_bytes: shared, read_asset: shared, capture_session: web },
         });
       },
-      { colors, list, detail, web, shared },
+      { colors, list, detail, web, shared, restored },
     );
   await initHost();
   const click = (name, root = 'body') => tab.locator(root).getByRole('button', { name, exact: true }).click();
@@ -1017,6 +1030,73 @@ test('跨窗口改语言后退出账号：安全关书，返回新语言的历�
   assert.deepEqual(errors, []);
 });
 
+test('账号资料：已登录首屏不阻塞，面板合并请求，配额与名称并行刷新，退出丢弃旧回复', async (t) => {
+  const {tab,click,shot,errors} = await mount(t,true,false,false,'zh-CN',true);
+  const manage = tab.getByRole('button',{name:'管理账号',exact:true});
+  const profiles = () => tab.evaluate(()=>calls.filter(c=>c.op==='profile'));
+  await tab.waitForSelector('html[data-profiles="1"]');
+  assert.deepEqual(await tab.evaluate(()=>calls.slice(0,2).map(c=>c.op)),['status','text']);
+  assert.equal(await manage.innerText(), '已登录');
+  await manage.click();
+  await tab.getByText('正在读取…').waitFor();
+  assert.deepEqual(await profiles(),[{op:'profile',member:'456',proxy:'direct'}]);
+  await tab.evaluate(()=>finishProfile('山岸 · Haru'));
+  await tab.locator('dialog .account-name').getByText('山岸 · Haru').waitFor();
+  await click('完成','dialog');
+  assert.equal(await manage.innerText(),'山岸 · Haru');
+  assert.match(await manage.getAttribute('title'),/山岸 · Haru.*#456/);
+  await shot('profile-rail');
+  await manage.click();
+  assert.equal((await profiles()).length,1);
+  await click('检查账号与图片配额');
+  await tab.getByText('已用配额：0 / 5000').waitFor();
+  assert.equal((await profiles()).length,2);
+  await tab.evaluate(()=>finishProfile('海与山 · Aoi'));
+  await tab.locator('dialog .account-name').getByText('海与山 · Aoi').waitFor();
+  await shot('profile-account');
+  await click('检查账号与图片配额');
+  await tab.waitForSelector('html[data-profiles="3"]');
+  await click('完成','dialog');
+  // 关弹窗后迟到的资料可以更新当前账号的侧栏，但不能改写另一个弹窗。
+  await click('设置','#rail');
+  await tab.evaluate(()=>finishProfile('<img>'+'海'.repeat(75)));
+  await tab.locator('.rail-footer button').filter({hasText:'<img>'}).waitFor();
+  assert.equal(await tab.locator('.rail-footer img').count(),0);
+  assert.equal(await tab.locator('#modal-title').innerText(),'设置');
+  assert.ok(await tab.locator('.rail-footer .ellipsis').evaluate(el=>el.scrollWidth>el.clientWidth));
+  await click('完成','dialog');
+  await manage.click();
+  await click('检查账号与图片配额');
+  await tab.waitForSelector('html[data-profiles="4"]');
+  await tab.evaluate(()=>signOutElsewhere());
+  await tab.getByRole('button',{name:'登录',exact:true}).waitFor();
+  await tab.evaluate(()=>finishProfile('旧会员'));
+  assert.equal(await tab.locator('.rail-footer button').first().innerText(),'登录');
+  assert.doesNotMatch(await tab.evaluate(()=>JSON.stringify(localStorage)),/旧会员|海与山|山岸/);
+  assert.deepEqual(errors,[]);
+});
+
+test('临时会话：资料失败静默降级，重新打开账号面板重试并显示名称', async t => {
+  const {tab,click,errors} = await mount(t);
+  await tab.evaluate(()=>window.holdProfile=true);
+  await click('登录','#rail');
+  await click('Cookie');
+  await tab.getByPlaceholder('粘贴 Cookie').fill('ipb_member_id=123; ipb_pass_hash=synthetic');
+  await click('载入 Cookie');
+  await tab.waitForSelector('html[data-profiles="1"]');
+  await click('管理账号');
+  await tab.evaluate(()=>finishProfile('', 'Timeout'));
+  await tab.getByText('暂未获取').waitFor();
+  assert.equal(await tab.locator('#problem').innerText(),'');
+  await click('完成','dialog');
+  await tab.evaluate(()=>window.holdProfile=false);
+  await click('管理账号');
+  await tab.locator('dialog .account-name').getByText('临时读者').waitFor();
+  assert.deepEqual(await tab.evaluate(()=>calls.filter(c=>c.op==='profile').map(c=>[c.member,c.cookie])),
+    [['123',true],['123',true]]);
+  assert.deepEqual(errors,[]);
+});
+
 test('真实 SDK 对接 web_login：未登录时 EX 回退、取消、超时、失败与成功回读', async (t) => {
   const { tab, click, shot, errors } = await mount(t, true);
   assert.ok(await tab.evaluate(() => calls.find((c) => c.op === 'text').url.includes('f_cats=767')));
@@ -1294,6 +1374,7 @@ test('本地历史：按书键搜索、原位续读、定向设置与单行移�
     }
   });
   await click('阅读历史', '#rail');
+  await click('切换到列表', '#toolbar');
   const local = tab.getByPlaceholder('在此查找');
   await tab.evaluate(() => {
     window.lastRow = document.querySelector('.book-row:last-child');
@@ -1344,6 +1425,86 @@ test('阅读器接线：仅当前页与下一页回读图像，远页预读只�
     [1, 2],
   );
   await tab.locator('[data-r="back"]').click();
+  assert.deepEqual(errors, []);
+});
+
+// 从同一组书来回切换，验证的不只是工具栏图标，还要检查布局、封面和交互。
+test('历史网格与列表：保留查找和输入法状态，续读及单条移除不重建邻居', async (t) => {
+  const {tab, click, shot, errors} = await mount(t);
+  await tab.evaluate(async titles => {
+    const {patchBook, configure} = await import('/library.js');
+    configure({preload:0});
+    titles.forEach((title, i) => patchBook({
+      site:'eh', gid:i+1, token:'afecef1234', title, category:'Non-H', pages:7,
+      cover:'https://ehgt.org/t/' + i + '.jpg',
+    }, {page:i%5+1, seen:Date.now()-i*86400000}));
+  }, titles);
+  await click('阅读历史', '#rail');
+  const items = tab.locator('.cards.grid .history-item');
+  const search = tab.getByPlaceholder('在此查找');
+  assert.equal(await items.count(), titles.length);
+  await items.first().locator('img.ready').waitFor();
+  await shot('history-grid');
+  await items.first().evaluate(el => { window.firstHistory = el; window.firstCover = el.querySelector('img'); });
+  await search.evaluate(el => {
+    el.dispatchEvent(new CompositionEvent('compositionstart'));
+    el.value = '海';
+    el.dispatchEvent(new InputEvent('input', {isComposing:true}));
+  });
+  await tab.evaluate(()=>new Promise(requestAnimationFrame));
+  assert.equal(await items.count(), titles.length);
+  await search.evaluate(el=>el.dispatchEvent(new CompositionEvent('compositionend')));
+  await items.nth(2).waitFor({state:'detached'});
+  assert.equal(await items.count(), 2);
+  await click('切换到列表', '#toolbar');
+  assert.equal(await search.inputValue(), '海');
+  assert.equal(await tab.locator('.cards.list .book-row').count(), 2);
+  await search.fill('');
+  await tab.locator('.book-row').nth(9).waitFor();
+  await shot('history-list');
+  await search.fill('海');
+  await tab.locator('.book-row').nth(2).waitFor({state:'detached'});
+  await click('切换到网格', '#toolbar');
+  assert.equal(await search.inputValue(), '海');
+  assert.equal(await items.count(), 2);
+  assert.equal(await tab.locator('.book-row').count(), 0);
+  await items.first().getByText('续读 1').click();
+  await tab.waitForSelector('.er-stage img');
+  await tab.keyboard.press('ArrowRight');
+  await tab.waitForSelector('.er-stage [data-page="2"] img');
+  await tab.locator('[data-r="back"]').click();
+  await items.first().getByText('续读 2').waitFor();
+  assert.ok(Math.abs(await items.first().locator('.progress').evaluate(el=>parseFloat(el.style.width))-200/7)<0.01);
+  await items.last().getByRole('button', {name:'移除历史'}).click();
+  await items.nth(1).waitFor({state:'detached'});
+  assert.equal(await items.count(), 1);
+  assert.ok(await items.first().evaluate(el=>el===firstHistory && el.querySelector('img')===firstCover));
+  await items.first().locator('.tile').click();
+  await tab.waitForSelector('.synopsis');
+  assert.deepEqual(errors, []);
+});
+
+// 对照用户截图：标题两侧不应再露出与中间不同颜色的窄条。
+test('设置弹窗：浅深色与窄窗的粘性标题同色、左右满宽', async (t) => {
+  const {tab, click, shot, errors} = await mount(t);
+  await click('设置', '#rail');
+  for (const [theme, width, name] of [[colors,1220,'light'],[dark,1220,'dark'],[dark,620],[colors,350]]) {
+    await tab.setViewportSize({width, height:820});
+    await tab.evaluate(colors=>send({type:'context', colors}), theme);
+    if (name) await shot('settings-' + name);
+    const same = await tab.locator('.modal').evaluate(el=>{
+      const head = el.querySelector('header');
+      const bounds = head.getBoundingClientRect();
+      const left = el.getBoundingClientRect().left + el.clientLeft;
+      return [
+        getComputedStyle(el).backgroundColor === getComputedStyle(head).backgroundColor,
+        !getComputedStyle(head).backgroundColor.includes('rgba'),
+        Math.abs(bounds.left-left)<1 && Math.abs(bounds.right-left-el.clientWidth)<1,
+        getComputedStyle(head).borderBottomWidth,
+      ];
+    });
+    assert.deepEqual(same, [true,true,true,'1px']);
+  }
   assert.deepEqual(errors, []);
 });
 

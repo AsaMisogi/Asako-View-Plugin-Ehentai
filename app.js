@@ -276,13 +276,7 @@ function buildRail() {
     h(
       'div',
       'rail-footer',
-      btn(
-        me.loggedIn ? tr('已登录') : tr('登录'),
-        'user',
-        account,
-        '',
-        me.loggedIn ? tr('管理账号') : tr('登录'),
-      ),
+      btn(h('span', 'ellipsis'), 'user', account, '', tr('登录')),
       btn('', 'settings', settings, '', tr('设置')),
     ),
   );
@@ -321,11 +315,18 @@ function patchShortcuts() {
   const pin = $('.pin-search');
   if (pin) syncPin(pin, here);
 }
+// 名称只作纯文本展示。辅助技术始终读出按钮用途，完整名称与编号留给悬停提示。
+function accountLabel() {
+  const button = rail.querySelector('.rail-footer button');
+  const name = me.loggedIn ? me.name || tr('已登录') : tr('登录');
+  if (button.lastChild.textContent !== name) button.lastChild.textContent = name;
+  button.title = me.loggedIn ? name + ' · #' + me.member : name;
+  button.setAttribute('aria-label', me.loggedIn ? tr('管理账号') : tr('登录'));
+}
 function navigation(relabel = false) {
   const first = !rail.firstChild;
   if (first) buildRail();
   const list = rail.querySelector('.rail-items');
-  const accountButton = rail.querySelector('.rail-footer button');
   const picker = rail.querySelector('.site-selector');
   const brandSite = rail.querySelector('.identity small');
   if (brandSite.textContent !== names[current()]) brandSite.textContent = names[current()];
@@ -336,11 +337,7 @@ function navigation(relabel = false) {
     b.setAttribute('aria-pressed', String(active));
     if (relabel) labelButton(b, names[code], tr('切换到 {0}', names[code]));
   }
-  labelButton(
-    accountButton,
-    me.loggedIn ? tr('已登录') : tr('登录'),
-    me.loggedIn ? tr('管理账号') : tr('登录'),
-  );
+  accountLabel();
   if (relabel) {
     labelButton(rail.querySelector('.switch'), '', tr('切换 E / Ex 站点'));
     labelButton(rail.querySelector('.rail-footer .square'), '', tr('设置'));
@@ -749,7 +746,14 @@ function buildToolbar() {
     () => {
       configure({ view: prefs.view === 'grid' ? 'list' : 'grid' });
       const cards = page.querySelector('.cards');
-      if (cards) cards.classList.replace(prefs.view === 'grid' ? 'list' : 'grid', prefs.view);
+      if (cards) {
+        cards.classList.replace(prefs.view === 'grid' ? 'list' : 'grid', prefs.view);
+        // 历史两种布局共用书键和封面，不重新初始化搜索框、输入法或图片观察器。
+        if (here.feed === 'history') {
+          for (const el of cards.children) el.classList.toggle('book-row', prefs.view === 'list');
+          if (!reduced.matches) cards.animate([{ opacity: 0.72 }, { opacity: 1 }], { duration: 130 });
+        }
+      }
       toolbar();
     },
     'display',
@@ -808,6 +812,7 @@ function toolbar(route = false) {
     prefs.hidden ? tr('显示封面与预览') : tr('隐藏封面与预览'),
   );
   const grid = prefs.view === 'grid';
+  bar.querySelector('.display').hidden = !!here.book || ['marks', 'downloads', 'tags'].includes(here.feed);
   toggle('.display', !grid, grid ? 'list' : 'grid', grid ? tr('切换到列表') : tr('切换到网格'));
 }
 function filterPanel(q) {
@@ -864,7 +869,7 @@ function go(next, replace = false) {
   drawer(false);
   navigation();
   toolbar(true);
-  draw();
+  return draw();
 }
 function previous() {
   if (stack.length) go(stack.pop(), true);
@@ -1861,7 +1866,7 @@ function renderLocal(r, head, tools, body) {
   tools.append(filter);
   // 把可搜索文本折叠一次。输入、分组和移除共用一份有序索引，保留交集里的行和图片。
   const rows = new Map();
-  const host = key === 'shelf' ? galleryList([]) : body;
+  const host = key === 'shelf' || key === 'seen' ? galleryList([]) : body;
   if (host !== body) body.append(host);
   const none = empty('search', tr('没找到相关画廊'), tr('请换个关键词。'));
   for (const row of list) {
@@ -1899,24 +1904,32 @@ function renderLocal(r, head, tools, body) {
     const { item: b } = row;
     if (key === 'shelf') return galleryTile(b);
     const art = cover(b);
+    const actions = buttons(btn(tr('阅读'), 'book', () => read(b, row.page || 1), 'outline'));
+    if (key === 'seen') {
+      // 详情、续读、移除是三个独立按钮，避免嵌套交互控件或误触详情。
+      art.append(h('span', 'pages', pageCount(b.pages)));
+      const caption = h(
+        'div', 'caption row-body',
+        h('strong', 'row-title', titleOf(b)),
+        h('div', 'meta', h('span', 'ellipsis', category(b.category)), h('time')),
+        h('small', 'muted'),
+      );
+      const open = h('button', 'tile', art, caption);
+      open.title = titleOf(b);
+      open.onclick = () => details(b, record(b).job?.done === b.pages);
+      actions.append(btn('', 'close', () => {
+        patchBook(b, { page: null, seen: null });
+        remove(row, true);
+      }, '', tr('移除历史')));
+      const el = h('div', 'history-item', open, actions);
+      el.classList.toggle('book-row', prefs.view === 'list');
+      updateRow(row, el);
+      return el;
+    }
     const title = btn(titleOf(b), null, () => details(b, record(b).job?.done === b.pages), 'row-title');
     art.onclick = title.onclick;
     const box = h('div', 'row-body', title, h('small', 'muted'));
-    const actions = buttons(btn(tr('阅读'), 'book', () => read(b, row.page || 1), 'outline'));
     if (key === 'marks') box.append(buttons());
-    if (key === 'seen')
-      actions.append(
-        btn(
-          '',
-          'close',
-          () => {
-            patchBook(b, { page: null, seen: null });
-            remove(row, true);
-          },
-          '',
-          tr('移除历史'),
-        ),
-      );
     if (key === 'job') {
       box.append(jobLine(b));
       actions.id = 'job-' + row.id;
@@ -1931,11 +1944,13 @@ function renderLocal(r, head, tools, body) {
     const art = el.querySelector('.cover');
     readingProgress(art, b, at);
     if (key === 'shelf') return;
-    el.querySelector('.row-body > small').textContent = text(
-      names[b.site],
-      pageCount(b.pages),
-      seen && new Date(seen).toLocaleString(htmlLocale(), { hour12: false }),
-    );
+    const stamp = seen && new Date(seen).toLocaleString(htmlLocale(), { hour12: false });
+    el.querySelector('.row-body > small').textContent = text(names[b.site], pageCount(b.pages), stamp);
+    if (key === 'seen') {
+      const time = el.querySelector('time');
+      time.textContent = new Date(seen).toLocaleDateString(htmlLocale());
+      time.title = stamp;
+    }
     if (key !== 'job') labelButton(el.lastChild.firstChild, at ? tr('续读 {0}', at) : tr('阅读'));
     if (key === 'marks') patchMarks(el.querySelector('.row-body .actions'), b, marks, 'active');
   }
@@ -3191,18 +3206,39 @@ function logout() {
     },
   );
 }
+// 只在当前会员的内存快照中合并请求和缓存名称；切号即换快照，旧回复不能写入新账号。
+// 账号资料是附加信息，失败时保留密码登录已知的用户名，下一次打开面板可重试。
+function loadProfile(refresh = false) {
+  const owner = me;
+  if (!owner.loggedIn || !owner.member || (owner.profiled && !refresh)) return;
+  if (!owner.profileTask) {
+    owner.profileTask = invoke({ op: 'profile' }, { priority: 2, timeoutMs: 15000 })
+      .then((result) => {
+        if (owner !== me || result?.member !== owner.member || !result.name) return;
+        owner.name = result.name;
+        owner.profiled = true;
+        accountLabel();
+      })
+      .catch(() => {})
+      .finally(() => { delete owner.profileTask; });
+  }
+  return owner.profileTask;
+}
 function account() {
   if (!me.loggedIn) return signin();
+  const current = me;
+  const name = h('strong', 'account-name', me.name || tr('正在读取…'));
   const quota = h(
     'p',
     'muted',
     isManual() ? tr('当前使用临时 Cookie，关闭此标签后失效。') : tr('使用宿主保存的论坛会话。'),
   );
-  modal(
+  const signal = modal(
     tr('账号'),
     h(
       'div',
       'stack',
+      row(tr('用户名 / 名称'), name),
       row(tr('会员编号'), h('strong', '', me.member)),
       row('ExHentai', h('span', '', me.ex ? tr('已提供 igneous') : tr('未提供 igneous'))),
       quota,
@@ -3210,8 +3246,11 @@ function account() {
         tr('检查账号与图片配额'),
         'refresh',
         (e) =>
-          attempt(async () => {
-            const data = await api('eh').quota();
+          attempt(async (owner) => {
+            // 两项并行，分别就绪即更新；慢论坛或失败的资料请求不挡配额。
+            updateName(true);
+            const data = await api('eh').quota(owner);
+            if (owner.aborted || current !== me) return;
             quota.textContent = data
               ? tr('已用配额：{0} / {1}', data.used, data.total)
               : tr('站点未提供配额，请检查会话和网络。');
@@ -3222,6 +3261,11 @@ function account() {
     ),
     [btn(tr('退出登录'), null, logout, 'danger'), btn(tr('完成'), null, dismiss, 'primary')],
   );
+  async function updateName(refresh) {
+    await loadProfile(refresh);
+    if (!signal.aborted && me === current) name.textContent = me.name || tr('暂未获取');
+  }
+  updateName(false);
 }
 // 登录窗口由宿主独立创建。只依据 init 的能力标记开放入口，不能用版本号猜测，
 // 也不尝试从系统浏览器或远程页面读 Cookie。旧版的 open_url 仅用于手动登录。
@@ -3351,6 +3395,7 @@ function signin(mode = supportsWebLogin ? 'web' : 'password') {
           navigation();
           toolbar();
           refresh();
+          loadProfile();
           toast(cookieMode ? tr('已载入临时 Cookie，请在账号中检查配额。') : tr('已登录'));
         } catch (e) {
           if (signal.aborted || (web && e.message === 'cancelled')) return;
@@ -3750,9 +3795,14 @@ window.addEventListener('storage', async (e) => {
   }
   go(path('history'), true);
   await attempt(async () => {
-    me = await invoke({ op: 'status' });
+    // 多次跨窗切号可能交错返回，只有最后一次状态请求可以认领当前会话。
+    const owner = me;
+    const result = await invoke({ op: 'status' });
+    if (me !== owner) return;
+    me = result;
     sessionCookie('', me.member);
     navigation();
+    loadProfile();
   });
   toast(tr('登录状态已改变，下载已暂停。'));
 });
@@ -3777,9 +3827,12 @@ if (!context) {
   if (prefs.start === 'shelf') configure({ start: 'favorites' });
   // 启动链接优先；普通打开直接恢复用户选定的起始页与默认分类。
   shell.hidden = false;
+  // 首屏仍先发 status 和画廊请求。首屏渲染后才提交低优先级资料读取，不等待它启动。
+  let firstPage;
   if (launch) {
     chrome.webview.postMessage({ type: 'set_title', title: names[launch.site] + ' · ' + launch.gid });
     stack.push(path('home'));
-    go({ feed: 'home', site: launch.site, book: launch }, true);
-  } else go(path(prefs.start));
+    firstPage = go({ feed: 'home', site: launch.site, book: launch }, true);
+  } else firstPage = go(path(prefs.start));
+  firstPage.then(() => loadProfile());
 }

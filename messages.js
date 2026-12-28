@@ -502,6 +502,10 @@ export const tr = translator({
     'Using the forum session saved by AsakoView.',
     'AsakoView に保存したフォーラムのセッションを使用中です。',
   ],
+  // 论坛资料在首屏之后加载，缺失时仍可查看会员编号和配额。
+  '用户名 / 名称': ['Username / display name', 'ユーザー名 / 表示名'],
+  '正在读取…': ['Loading…', '読み込み中…'],
+  '暂未获取': ['Unavailable', '未取得'],
   '会员编号': ['Member ID', '会員番号'],
   '已提供 igneous': ['igneous supplied', 'igneous 設定済み'],
   '未提供 igneous': ['No igneous supplied', 'igneous 未設定'],

@@ -31,7 +31,7 @@ async function boot(t, opts = {}) {
   await tab.goto('https://reader.invalid/index.html')
   await tab.addStyleTag({content:theme})
   await tab.evaluate(async ({start=1, pages=23, settings={}, fail, slow, timeout, demo=false,
-    bad, delayDecode, staging, slowStage, limited}) => {
+    bad, delayDecode, staging, slowStage, limited, pauseOthers, dimensions}) => {
     const {openReader} = await import('./reader.js')
     const {setLanguage} = await import('./i18n.js')
     const calls = window.calls = {pages:[], loads:[], previews:[], marks:[], opts:[], cancelled:[], urls:0,
@@ -41,6 +41,11 @@ async function boot(t, opts = {}) {
     HTMLImageElement.prototype.decode = async function () {
       calls.decodes.push(this.alt)
       await decode.call(this)
+      // 只替换尺寸读数以命中像素预算分支，不实际分配数百 MB 的原图。
+      if (dimensions) {
+        Object.defineProperty(this,'naturalWidth',{value:dimensions[0]})
+        Object.defineProperty(this,'naturalHeight',{value:dimensions[1]})
+      }
       if (delayDecode && this.alt === '第 '+delayDecode+' 页') {
         delayDecode = null
         await new Promise(ok=>window.finishDecoding=ok)
@@ -147,6 +152,9 @@ async function boot(t, opts = {}) {
       } : undefined,
       load:async (n, {signal, retry, prefetch, onProgress, priority}) => {
         calls.loads.push({n, retry, prefetch})
+        // 固定其它页在下载队列中，便于检查缩小后同时可见的排队页。
+        if (pauseOthers && slow !== n) await new Promise((_,reject) =>
+          signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
         if (limited === n && prefetch) throw Error('HTTP 509')
         if (bad === n && !retry) return new Blob(['not an image'])
         if (timeout === n && !retry) throw Error('timeout')
@@ -223,7 +231,8 @@ test('条漫万页直达、当前页锚点、受限解码与键盘缩放', async
   }
   const state = await p.evaluate(() => calls)
   assert.ok(state.pages.at(-1) >= 10)
-  assert.ok(state.urls <= 2)
+  // 当前最多两页，另有前两页及后一页可回看。
+  assert.ok(state.urls <= 5)
   await p.setViewportSize({width:340,height:700})
   await call(p,'settings')
   await shot(p,'narrow')
@@ -308,7 +317,7 @@ test('主动开启的自动模式在翻页失败时停下，亮度随设置保�
   assert.deepEqual(await p.evaluate(() => calls.pages), [1,2])
 })
 
-test('普通滚轮高速连续翻页、合包与换向，待解码时保留完整上帧', async t => {
+test('普通滚轮高速连续翻页、合包与换向，立刻清空上一帧并显示目标页码', async t => {
   const p = await boot(t, {pages:100,slow:7,settings:{preload:0}})
   await showing(p,1)
   await p.evaluate(() => {
@@ -316,7 +325,8 @@ test('普通滚轮高速连续翻页、合包与换向，待解码时保留完�
     for(const deltaY of [120,120,120,-120,120,360]) el.dispatchEvent(new WheelEvent('wheel',{deltaY}))
   })
   assert.deepEqual(await p.evaluate(() => calls.pages), [1,2,3,4,3,4,7])
-  assert.equal(await p.locator('.er-hold [data-previous="1"] img').isVisible(), true)
+  assert.equal(await p.locator('.er-viewport img').count(), 0)
+  assert.equal(await p.locator('.er-page-num').innerText(), '7')
   await p.evaluate(() => report({received:1048576, total:0, speed:524288}))
   assert.match(await p.locator('.er-loading small').textContent(), /1\.00 MB.*512\.0 KB\/s/)
   assert.equal(await p.locator('.er-loading strong').textContent(), '')
@@ -326,7 +336,7 @@ test('普通滚轮高速连续翻页、合包与换向，待解码时保留完�
   await shot(p,'loading')
   await p.evaluate(() => finishLoading())
   await showing(p,7)
-  assert.equal(await p.locator('.er-hold img').count(), 0)
+  assert.equal(await p.locator('.er-page-num').count(), 0)
   assert.equal(await p.locator('.er-stage img').evaluate(n=>getComputedStyle(n).opacity), '1')
   await p.keyboard.press('2')
   await showing(p,6)
@@ -480,48 +490,144 @@ test('三种语言下均可打开双页、底栏和指针预览', async t => {
   }
 })
 
-test('A→慢 B→A 在同一事件栈接回原节点、位图和 URL，远跳也零重复解码', async t => {
-  const p = await boot(t, { pages: 80, slow: 80, settings: { preload: 0 } })
-  await showing(p, 1)
-  const state = await p.evaluate(() => {
-    const fire = key =>
-      document.querySelector('.er-screen').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
-    const node = document.querySelector('[data-page="1"]'),
-      img = node.querySelector('img'),
-      url = img.src
-    fire('End')
-    const retained = document.querySelector('[data-previous="1"]') === node
-    // 快跳已超出内存窗口；监视 A 回来的一瞬间，连“先建再删”的 loading 都不允许。
-    const mutations = new MutationObserver(() => {})
-    mutations.observe(document.querySelector('.er-stage'), { childList: true, subtree: true })
-    fire('Home')
-    const added = mutations.takeRecords().flatMap(m => [...m.addedNodes])
-    mutations.disconnect()
-    return [
-      retained,
-      node === document.querySelector('[data-page="1"]'),
-      img === node.firstChild,
-      img.src === url,
-      added.some(el => el.matches?.('.er-loading') || el.querySelector?.('.er-loading')),
-      document.querySelectorAll('.er-wait,.er-loading,[data-previous]').length,
-      document.querySelector('.er-stage').getAnimations().length,
-      calls.urls,
-    ]
-  })
-  assert.deepEqual(state, [true, true, true, true, false, 0, 0, 1])
-  await p.evaluate(() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok))))
-  assert.deepEqual(await p.evaluate(() => [calls.decodes, calls.cancelled, calls.loads.map(r => r.n)]), [
-    ['第 1 页'],
-    [80],
-    [1, 80],
-  ])
-  assert.equal(
-    await p.evaluate(() => {
+// preload=0 也要复用刚刚看过的图片，连先建后删的 HUD 都不能有。
+for (const layout of ['single', 'double']) {
+  test(layout + '：相邻两组同步来回，图片与 URL 不变、没有加载框和重复解码', async t => {
+    const p = await boot(t, {settings:{layout, soloCover:false, preload:0}})
+    const count = layout === 'double' ? 2 : 1
+    for (let i = 1; i <= count; i++) await showing(p, i)
+    await p.evaluate(() => window.images = [...document.querySelectorAll('.er-stage img')])
+    await p.keyboard.press('PageDown')
+    for (let i = count+1; i <= count*2; i++) await showing(p, i)
+    const state = await p.evaluate(count => {
+      images.push(...document.querySelectorAll('.er-stage img'))
+      const urls = images.map(i => i.src)
+      const mutations = new MutationObserver(() => {})
+      const stage = document.querySelector('.er-stage')
+      mutations.observe(stage, {childList:true, subtree:true})
+      const frames = []
+      for (const action of ['prev','next','prev','next']) {
+        document.querySelector('[data-r="'+action+'"]').click()
+        frames.push([...stage.querySelectorAll('img')].map(i => urls.indexOf(i.src)))
+      }
+      const flashed = mutations.takeRecords().some(m => [...m.addedNodes].some(
+        el => el.matches?.('.er-loading') || el.querySelector?.('.er-loading')))
+      mutations.disconnect()
+      const same = images.every((i,j) => i.src === urls[j] && i.isConnected === (j >= count))
       stopReading()
-      return calls.urls
-    }),
-    0
-  )
+      return [frames, flashed, same, calls.decodes.length, calls.urls]
+    }, count)
+    const a = count === 2 ? [0,1] : [0], b = count === 2 ? [2,3] : [1]
+    assert.deepEqual(state, [[a,b,a,b],false,true,2*count,0])
+  })
+}
+
+test('离屏热池最多 24Mpx，优先保留紧邻的完整双页', async t => {
+  const p = await boot(t,{dimensions:[2000,3500],settings:{layout:'double',soloCover:false,preload:0}})
+  for (const n of [1,3,5]) {
+    if (n>1) await p.keyboard.press('PageDown')
+    await showing(p,n)
+    await showing(p,n+1)
+  }
+  // 当前两页加三张 7Mpx 热图，第四张已淘汰。回翻一组无需重新解码。
+  assert.equal(await p.evaluate(()=>calls.urls),5)
+  await p.keyboard.press('PageUp')
+  await showing(p,3)
+  await showing(p,4)
+  assert.deepEqual(await p.evaluate(()=>{stopReading();return [calls.decodes.length,calls.urls]}),[6,0])
+})
+
+test('超大图离屏释放，压缩缓存重解码不沿用下载进度；减动效也有防闪期', async t => {
+  const p = await boot(t,{slow:1,dimensions:[3000,3000],settings:{preload:0}})
+  await p.emulateMedia({reducedMotion:'reduce'})
+  await p.evaluate(()=>report({received:10,total:20}))
+  assert.equal(await p.locator('.er-loading.er-report').count(),1)
+  await p.evaluate(()=>{report({received:20,total:20});finishLoading()})
+  await showing(p,1)
+  await p.keyboard.press('PageDown')
+  await showing(p,2)
+  assert.equal(await p.evaluate(()=>calls.urls),1)
+  const state = await p.evaluate(()=>{
+    document.querySelector('[data-r="prev"]').click()
+    const hud=document.querySelector('.er-loading')
+    const style=getComputedStyle(hud)
+    return [hud.dataset.phase, hud.classList.contains('er-report'), style.animationDelay, style.opacity,
+      hud.querySelector('progress').hasAttribute('value')]
+  })
+  assert.deepEqual(state,['decoding',false,'0.1s','0',false])
+  await showing(p,1)
+  assert.deepEqual(await p.evaluate(()=>[calls.loads.length,calls.decodes.length]),[2,3])
+})
+
+test('双页快滚后只显示目标页号，先完成的一侧直接可见；远跳释放热池', async t => {
+  const p = await boot(t, {pages:80, slow:7, delayDecode:6, settings:{layout:'double',preload:0}})
+  await showing(p,1)
+  await p.evaluate(() => document.querySelector('.er-screen').dispatchEvent(new WheelEvent('wheel',{deltaY:360})))
+  await p.waitForFunction(() => window.finishDecoding)
+  assert.equal(await p.locator('.er-viewport img').count(),0)
+  assert.deepEqual(await p.locator('.er-page-num').allTextContents(), ['6','7'])
+  await p.evaluate(() => report({received:3145728,total:8388608,speed:1500000}))
+  await shot(p,'loading-double')
+  await p.evaluate(() => finishDecoding())
+  await showing(p,6)
+  assert.deepEqual(await p.locator('.er-page-num').allTextContents(), ['7'])
+  assert.equal(await p.locator('[data-page="7"] .er-report').count(),1)
+  await shot(p,'loading-half')
+  await p.evaluate(() => finishLoading())
+  await showing(p,7)
+  await p.keyboard.press('End')
+  await showing(p,80)
+  assert.deepEqual(await p.evaluate(() => { const live = calls.urls; stopReading(); return [live,calls.urls] }), [1,0])
+})
+
+test('条漫缩小：每一页都有页码，排队不抢请求；微胶囊保留进度且不溢出', async t => {
+  const p = await boot(t,{pages:10000,start:9990,slow:9990,pauseOthers:true,settings:{layout:'strip',preload:0}})
+  await p.setViewportSize({width:720,height:720})
+  await p.emulateMedia({ reducedMotion:'reduce' })
+  await p.evaluate(() => {
+    for (let i = 0; i < 8; i++) document.querySelector('[data-r="minus"]').click()
+  })
+  await p.waitForFunction(() => document.querySelector('[data-r="reset"]').textContent === '25%')
+  // 固定跳到慢页，避免不同帧缩放锚点把它送出视口。
+  await p.keyboard.press('g')
+  await p.keyboard.type('9990')
+  await p.keyboard.press('Enter')
+  await p.waitForSelector('[data-page="9990"] .er-loading')
+  assert.ok(await p.locator('.er-loading[data-phase="queued"]').count() >= 1)
+  await p.evaluate(() => report({received:3145728,total:8388608,speed:1024000}))
+  const hud = p.locator('[data-page="9990"] .er-loading')
+  assert.equal(await hud.locator('.er-brief').innerText(), '37%')
+  assert.equal(await hud.locator('progress').evaluate(el=>el.value), 0.375)
+  assert.equal((await hud.locator('.er-ring').boundingBox()).width,32)
+  await shot(p,'loading-strip-small')
+  assert.deepEqual(await p.evaluate(() => [...document.querySelectorAll('.er-page:not(.er-ready)')].filter(el => {
+    const page = el.getBoundingClientRect()
+    const num = el.querySelector('.er-page-num')
+    return num.textContent !== el.dataset.page || [num,el.querySelector('.er-loading')].some(child => {
+      const b = child.getBoundingClientRect()
+      return Math.abs(b.x+b.width/2-page.x-page.width/2)>1 || b.top<page.top-1 || b.bottom>page.bottom+1 ||
+        child.scrollWidth > child.clientWidth+1 || child.scrollHeight > child.clientHeight+1
+    })
+  }).map(el=>el.dataset.page)),[])
+  await p.setViewportSize({width:1000,height:700})
+  await p.waitForFunction(()=>document.querySelector('[data-page="9990"] .er-ring')?.clientWidth===42)
+  // 同样的 250px 宽度只露出一小段时也要切换成胶囊。
+  await p.setViewportSize({width:1000,height:235})
+  await p.waitForFunction(()=>document.querySelector('[data-page="9990"] .er-ring')?.clientWidth===32)
+  assert.equal(await hud.locator('.er-brief').innerText(),'37%')
+  await p.setViewportSize({width:1000,height:700})
+  await p.waitForFunction(()=>document.querySelector('[data-page="9990"] .er-ring')?.clientWidth===42)
+  await p.evaluate(()=>finishLoading())
+  await showing(p,9990)
+  // 刚读完的条漫页离屏后再滚回，同步挂载原图。
+  await p.evaluate(() => {
+    window.original = document.querySelector('[data-page="9990"] img')
+    document.querySelector('.er-screen').scrollBy(0,380)
+  })
+  await p.waitForFunction(()=>!original.isConnected)
+  await p.evaluate(()=>document.querySelector('.er-screen').scrollBy(0,-380))
+  await p.waitForFunction(()=>original.isConnected)
+  assert.equal(await p.evaluate(()=>calls.decodes.length),1)
 })
 
 test('双页 1→2+3：100% 后反馈读取与解码；坏图不能遮住另一页，重试只替换坏图', async t => {
@@ -538,11 +644,11 @@ test('双页 1→2+3：100% 后反馈读取与解码；坏图不能遮住另一�
   assert.deepEqual(
     await p.evaluate(() => [
       document.querySelector('.er-loading small').textContent,
-      document.querySelector('.er-hold-note').textContent,
+      document.querySelector('[data-page="2"] .er-page-num').textContent,
       document.querySelector('.er-loading strong').textContent,
       document.querySelector('.er-loading progress').hasAttribute('value'),
     ]),
-    ['正在解码…', '当前画面：第 1 页', '', false]
+    ['正在解码…', '2', '', false]
   )
   await p.evaluate(() => finishDecoding())
   await showing(p, 2)
@@ -578,7 +684,7 @@ test('双页 1→2+3：100% 后反馈读取与解码；坏图不能遮住另一�
   )
 })
 
-test('毛玻璃圆环的语义、已知和未知字节、速率及保留画面提示，320/340 半屏三语不溢出', async t => {
+test('毛玻璃圆环的语义、已知和未知字节、速率及目标页号，320/340 半屏三语不溢出', async t => {
   const p = await boot(t, { settings: { layout: 'double', preload: 0 }, slow: 2, fail: 3 })
   for (const [language, width] of [
     ['zh', 340],
@@ -595,8 +701,7 @@ test('毛玻璃圆环的语义、已知和未知字节、速率及保留画面�
     assert.equal(await status.locator('strong').textContent(), '')
     assert.match(await status.locator('small').textContent(), /1\.00 MB.*512\.0 KB\/s/)
     assert.equal(await status.locator('progress').getAttribute('value'), null)
-    const note = await status.locator('.er-hold-note').textContent()
-    assert.match(note, /1/)
+    assert.equal(await p.locator('[data-page="2"] .er-page-num').innerText(), '2')
     const ring = status.locator('.er-ring svg')
     assert.equal(await ring.evaluate(el => getComputedStyle(el).animationName), 'er-sweep')
     await p.emulateMedia({ reducedMotion: 'reduce' })
@@ -604,7 +709,7 @@ test('毛玻璃圆环的语义、已知和未知字节、速率及保留画面�
     await p.evaluate(() => report({ received: 72 * 1048576, total: 100 * 1048576, speed: 3145728 }))
     assert.equal(await status.locator('strong').textContent(), '72%')
     assert.equal(await status.locator('small').textContent(), '72.00 / 100.00 MB · 3.00 MB/s')
-    assert.equal(await status.locator('.er-hold-note').textContent(), note)
+    assert.equal(await status.locator('.er-brief').innerText(), '72%')
     assert.equal(
       await status.locator('.er-arc').evaluate(el => parseFloat(getComputedStyle(el).strokeDashoffset)),
       28
@@ -661,7 +766,7 @@ test('解码无回音时看门狗给出重试，旧回调迟到不替换已修�
       await new Promise(ok => requestAnimationFrame(ok))
       return [document.querySelector('[data-page="2"] img') === img, calls.urls]
     }),
-    [true, 1]
+    [true, 2] // 当前页及热池中的上一页
   )
 })
 

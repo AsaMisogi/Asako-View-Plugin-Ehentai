@@ -138,12 +138,75 @@ fn login(m) {
             form: #{ referer: forum() + "?", b: "", bt: "", UserName: m.username,
                 PassWord: m.password, CookieDate: 365 }
         }, m.proxy));
-        return login_result(response);
+        // 仅本次成功回复附上已知用户名，随后可由论坛显示名替换；不写入持久会话。
+        let result = login_result(response);
+        result.name = m.username.sub_string(0, 120);
+        return result;
     } catch {
         // 即使失败响应中也可能有 Set-Cookie，不保留半完成的会话。
         https_session_clear("forum");
         throw;
     }
+}
+
+// 仅从论坛资料模板提取短文本。先取标签间的文字，再解码实体，避免把名称里的
+// 字面尖括号误当成标签；&amp; 最后还原，不做二次解码。
+fn profile_name(html, member) {
+    let nodes = html.split("<");
+    let fallback = "";
+    let title = "";
+    for i in 1..nodes.len() {
+        let part = nodes[i].split(">", 2);
+        if part.len() != 2 { continue; }
+        let tag = part[0].to_lower();
+        let element = tag.split(" ", 2)[0];
+        let link = false;
+        if element == "a" {
+            // 只匹配完整的查询参数，不能把会员 3140 当成 314。
+            let href = attr_value(tag, "href").split("#", 2)[0].split("?", 2);
+            link = href.len() == 2 && ("showuser=" + member) in href[1].split("&");
+        }
+        if !link && element != "title" && attr_value(tag, "id") != "profilename" { continue; }
+        let name = part[1];
+        let closed = false;
+        for j in (i + 1)..nodes.len() {
+            let inner = nodes[j].split(">", 2);
+            if inner.len() != 2 { break; }
+            if inner[0].to_lower() == "/" + element { closed = true; break; }
+            name += inner[1];
+        }
+        if !closed { continue; }
+        name.replace("&lt;", "<"); name.replace("&gt;", ">");
+        name.replace("&quot;", "\""); name.replace("&#39;", "'");
+        name.replace("&#039;", "'"); name.replace("&amp;", "&");
+        name.trim();
+        if name == "" { continue; }
+        if link { return name.sub_string(0, 120); }
+        if element == "title" {
+            // 验证页和登录页也有标题，不能把它们当成用户名。
+            let suffix = " - E-Hentai Forums";
+            if name.ends_with(suffix) {
+                title = name.sub_string(0, name.len() - suffix.len());
+                title.trim();
+            }
+        } else { fallback = name; }
+    }
+    if fallback != "" { fallback.sub_string(0, 120) } else { title.sub_string(0, 120) }
+}
+
+fn profile(m) {
+    let c = account(m);
+    if c.ipb_member_id == () { return #{ loggedIn: false, member: "", name: "" }; }
+    // 只读、固定论坛地址，不自动挂载或更新宿主会话；Ex 和站点偏好不离开原站。
+    let html = page_body(with_proxy(#{
+        url: forum() + "?showuser=" + c.ipb_member_id,
+        headers: #{ Cookie: "ipb_member_id=" + c.ipb_member_id + "; ipb_pass_hash=" + c.ipb_pass_hash }
+    }, m.proxy));
+    let name = profile_name(without_scripts(html), c.ipb_member_id);
+    if name.contains(c.ipb_pass_hash) || name.contains("ipb_member_id=") || name.contains("igneous=") {
+        name = "";
+    }
+    #{ member: c.ipb_member_id, name: name }
 }
 
 // ---------------- 网络边界 ----------------
@@ -1233,6 +1296,7 @@ fn handle(ctx) {
     let root = ctx.plugin_data_dir;
     if root == "" { throw "无法访问插件数据目录"; }
     if m.op == "status" { return reply(status(account(m))); }
+    if m.op == "profile" { return reply(profile(m)); }
     if m.op == "login" { return reply(login(m)); }
     if m.op == "web_login" {
         // 1.4.0 在脚本执行前给会话做快照。此处只能读，不能先 clear；否则

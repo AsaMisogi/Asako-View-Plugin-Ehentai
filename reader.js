@@ -73,8 +73,7 @@ const t = translator({
     'Decoding timed out. Try again.',
     'デコードがタイムアウトしました。再試行してください。',
   ],
-  '当前画面：第 {0} 页': ['Still showing page {0}', '表示中：{0} ページ目'],
-  '当前画面：第 {0}–{1} 页': ['Still showing pages {0}–{1}', '表示中：{0}～{1} ページ'],
+  '加载中': ['Loading', '読込中'],
   '第 {0} 页暂时无法显示': ['Could not display page {0}', '{0} ページ目を表示できません'],
   重试: ['Retry', '再試行'],
   '图片损坏或格式不支持，请重新加载。': [
@@ -153,7 +152,6 @@ const controls = () => `
     ${button('focus', '隐藏工具栏 (F)')}
   </div>
   <div class="er-viewport">
-    <div class="er-hold" aria-hidden="true"></div>
     <div class="er-screen" tabindex="0" role="region" aria-label="${t('画布，点击中间切换工具栏')}">
       <div class="er-stage"></div>
     </div>
@@ -460,7 +458,6 @@ export function openReader({
   const ctl = Object.fromEntries([...view.querySelectorAll('[data-r]')].map((el) => [el.dataset.r, el]));
   const screen = find('.er-screen'),
     stage = find('.er-stage'),
-    hold = find('.er-hold'),
     slider = find('.er-track');
   const field = find('.er-number input'),
     options = find('.er-options'),
@@ -497,7 +494,7 @@ export function openReader({
 
   const rail = thumbnailRail({ find, on, active, pages, opt, slider, getThumbnail });
   // 尺寸是长期可复用的少量数字。图片的三个生命周期相互独立：
-  // 磁盘预读最多 30 页，内存压缩图按字节裁剪，解码只针对当前画面及紧邻的下一组。
+  // 磁盘预读最多 30 页，压缩图按字节裁剪，离屏热图按实际像素裁剪。
   const sizes = new Map(),
     cache = new Map();
   const size = (n) => sizes.get(n) || estimate;
@@ -524,80 +521,16 @@ export function openReader({
     unmount(record);
   }
 
-  // target 是本轮要呈现的组，epoch 只前进；held 则独占屏幕上最后一次真正画出的
-  // DOM、位图与 URL。中间翻过多少个没画完的组，都不能用半成品覆盖这帧。
+  // 当前组独占画布。新图各自就绪即显示，整组就绪仅用于决定是否播放翻页动效。
   let target = [],
     epoch = 0,
     prefetchReady = false;
   let direction = 0,
     lastTurn = -Infinity,
     entrance;
-  const held = [];
   const sameGroup = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
-  function retainFrame() {
-    if (held.length || !target.length || !target.every((n) => cache.get(n)?.drawn)) return;
-    const left = screen.scrollLeft,
-      top = screen.scrollTop;
-    for (const n of target) {
-      const record = cache.get(n);
-      const { node, image, url, drawn, blob } = record;
-      node.style.transform = `translate(${drawn.x - left}px,${drawn.y - top}px)`;
-      node.removeAttribute('data-page');
-      node.dataset.previous = n;
-      hold.append(node);
-      held.push({ n, node, image, url, drawn, blob, original: opt.original });
-      // 压缩数据可以照旧淘汰，URL 的释放权已经移交给 held。
-      record.image = record.node = record.url = record.drawn = null;
-      record.decoded = false;
-      record.phase = 'reading';
-    }
-    view.classList.add('er-wait');
-  }
-  function restoreFrame() {
-    if (
-      !held.length ||
-      held[0].original !== opt.original ||
-      !sameGroup(
-        target,
-        held.map((r) => r.n)
-      )
-    )
-      return;
-    // 即便跳到很远的 B 后 A 的缓存记录已被回收，旧帧仍然拥有全部资源。
-    // 先交还所有权，再进行本轮 place()；不经过 mount、创建 URL 或 decode。
-    for (const { n, node, image, url, blob } of held) {
-      const record = cache.get(n) || { controller: new AbortController() };
-      delete node.dataset.previous;
-      node.dataset.page = n;
-      Object.assign(record, {
-        node,
-        image,
-        url,
-        blob,
-        drawn: null,
-        decoded: true,
-        phase: 'ready',
-        prefetch: false,
-        pending: false,
-        staged: false,
-        epoch,
-      });
-      cache.set(n, record);
-      stage.append(node);
-    }
-    held.length = 0;
-    view.classList.remove('er-wait');
-    direction = 0;
-  }
-  function releaseFrame() {
-    for (const frame of held) unmount(frame);
-    held.length = 0;
-    view.classList.remove('er-wait');
-  }
   function commit() {
-    // 失败也算终态。不能因为右页失败，让已成功的左页永远被 er-wait 挡住。
     if (!target.every((n) => cache.get(n)?.decoded || cache.get(n)?.error)) return;
-    if (held.length) releaseFrame();
     if (direction && !strip() && !reduced() && target.every((n) => cache.get(n).decoded)) {
       const dx = direction * (opt.rtl ? -6 : 6);
       entrance = stage.animate(
@@ -642,7 +575,7 @@ export function openReader({
     record.controller.abort();
     schedule();
   }
-  function request(n, prefetch = false, retry = false, disk = false) {
+  function request(n, { prefetch = false, retry = false, disk = false, queued = false } = {}) {
     const controller = new AbortController();
     const record = { controller, prefetch, epoch };
     cache.set(n, record);
@@ -699,7 +632,15 @@ export function openReader({
       }
     }
     if (disk) record.read = () => fetchImage(false);
-    fetchImage(disk);
+    // 缩小条漫可能同时看到很多页。先为排队页建槽，但仍只允许两个前台请求并行。
+    if (queued) {
+      record.phase = 'queued';
+      record.start = () => {
+        record.start = null;
+        fetchImage(false);
+        showFlow(record);
+      };
+    } else fetchImage(disk);
     return record;
   }
   function promote(record) {
@@ -742,8 +683,14 @@ export function openReader({
     const caption = status.querySelector('small');
     caption.firstElementChild.textContent = decoding ? t('正在解码…') : reading ? t('正在读取…') : line;
     caption.lastElementChild.textContent = decoding || reading ? '' : rate;
-    // 本地热图常在一个绘制周期内解完，无传输事件时保留卡片的短暂防闪延迟。
-    if (received != null) status.classList.add('er-report');
+    // 微胶囊只显示一个短值；完整字节和速率仍留在普通槽中。
+    status.querySelector('.er-brief').textContent = known
+      ? pct.textContent
+      : !decoding && !reading && received != null ? mb(received) + ' MB' : t('加载中');
+    // 仅真正在传输的页可跳过防闪期；已经出现的 HUD 进入解码时不要重新淡入。
+    const reporting = record.phase === 'receiving' && received != null;
+    status.classList.toggle('er-report', reporting);
+    if (reporting) status.style.setProperty('--er-entrance', 'none');
   }
   function mount(n, record) {
     const node = document.createElement('div');
@@ -753,29 +700,20 @@ export function openReader({
     if (record.decoded) reveal(record);
     else if (!record.error) {
       const loading = t('正在加载第 {0} 页', n);
-      // SVG 只负责绘制，隐藏的原生 progress 负责辅助技术。标题、传输和旧帧页码
-      // 分属不同节点，更新字节数绝不覆盖当前仍在显示哪一页的提示。
+      // 页码与进度各占一行，缩小时一起居中。原生 progress 始终保留页号和读屏语义。
       node.innerHTML =
+        `<span class="er-page-num" aria-hidden="true">${n}</span>` +
         `<div class="er-loading" role="status"><div>${loading}</div>` +
         '<span class="er-ring"><svg viewBox="0 0 48 48" aria-hidden="true">' +
         '<circle cx="24" cy="24" r="21"/><circle class="er-arc" cx="24" cy="24" r="21" pathLength="100"/>' +
         '</svg><strong></strong></span>' +
-        `<progress aria-label="${loading}" max="1"></progress><small><span></span><span></span></small></div>`;
-      if (held.length) {
-        const note = document.createElement('span');
-        note.className = 'er-hold-note';
-        note.textContent =
-          held.length === 1
-            ? t('当前画面：第 {0} 页', held[0].n)
-            : t('当前画面：第 {0}–{1} 页', held[0].n, held[1].n);
-        node.firstElementChild.append(note);
-      }
+        `<progress aria-label="${loading}" max="1"></progress><small><span></span><span></span></small>` +
+        '<span class="er-brief" aria-hidden="true"></span></div>';
       showFlow(record);
     }
     stage.append(node);
   }
   function reveal(record) {
-    record.phase = 'ready';
     record.node.classList.add('er-ready');
     record.node.replaceChildren(record.image);
   }
@@ -807,9 +745,11 @@ export function openReader({
           sizes.set(n, { w: img.naturalWidth, h: img.naturalHeight });
           record.decoded = true;
           record.phase = 'ready';
+          record.flow = null;
           if (record.node) reveal(record);
           if (strip() && boxes.has(n)) scheduleLayout();
           else if (record.node) arrange(anchor(width / 2, 0));
+          else schedule(); // 预热图解码后才能按真实像素核算离屏预算。
         },
         () => {
           if (current()) fail(n, record, t('图片损坏或格式不支持，请重新加载。'));
@@ -845,13 +785,29 @@ export function openReader({
     style.transform = `translate(${x}px, ${y}px)`;
   }
 
+  // 前一组、后一组、再前一组依次分配离屏预算，不依赖 Map 插入顺序。
+  // 关闭预读仍可回看已读页。未知尺寸只允许紧邻预读试解一次，取得尺寸后重新裁剪。
+  function hotPages(first, last, group) {
+    const hot = new Set();
+    let budget = 24_000_000;
+    function reserve(n) {
+      const d = sizes.get(n);
+      const pixels = d ? d.w * d.h : 0;
+      if (pixels > 8_000_000 || pixels > budget) return;
+      if (cache.get(n)?.decoded) budget -= pixels;
+      hot.add(n);
+    }
+    for (let i = 1; i <= group; i++) reserve(first - i);
+    for (let i = 1; i <= group; i++) reserve(last + i);
+    for (let i = group + 1; i <= 2 * group; i++) reserve(first - i);
+    return hot;
+  }
   function populate(numbers) {
     const first = numbers[0],
       last = numbers.at(-1);
     if (!sameGroup(target, numbers)) {
       ++epoch;
       target = numbers;
-      restoreFrame();
       prefetchReady = false;
       clearTimeout(prefetchTimer);
       prefetchTimer = setTimeout(() => {
@@ -859,27 +815,29 @@ export function openReader({
         schedule();
       }, 160);
     }
-    const warm = Math.min(opt.preload, opt.layout === 'double' ? 2 : 1);
+    const group = opt.layout === 'double' ? 2 : 1;
+    const hot = hotPages(first, last, group);
     let pending = 0,
       visiblePending = 0,
       retained = 0;
     for (const [n, rec] of cache) {
       if (n < first || n > last) {
         if (
-          n < first - 2 ||
-          n > last + opt.preload ||
+          n < first - 2 * group ||
+          (n > last + opt.preload && !(hot.has(n) && rec.decoded)) ||
           rec.error ||
+          rec.start ||
           (rec.pending && (rec.node || n < first))
         ) {
           discard(n);
           continue;
         }
-        // 条漫在接缝处来回滚动时保留一张普通位图；不把超大原图长期留在窗口外。
-        if (strip() && warm && n === first - 1 && rec.decoded && size(n).w * size(n).h <= 8_000_000) {
+        // 只拆页槽，图片和 URL 仍由原记录独占；回来时 mount 同步挂回同一张图。
+        const near = n > last && hot.has(n);
+        if (rec.decoded && hot.has(n)) {
           rec.node?.remove();
           rec.node = rec.drawn = null;
-        } else if (rec.node || (rec.url && (n < first || n > last + warm))) unmount(rec);
-        const near = n > last && n <= last + warm;
+        } else if (rec.node || (rec.url && !near)) unmount(rec);
         if (!near && rec.blob && !rec.url && retained + rec.blob.size > 40 * MiB) {
           rec.blob = null;
           rec.staged = true;
@@ -898,12 +856,17 @@ export function openReader({
         rec = null;
       }
       // 可见页不排在预读之后。新组认领原记录后再提级，保留在途解码及其看门狗。
-      if (!rec && visiblePending < 2) {
-        rec = request(n);
-        visiblePending++;
-        pending++;
+      if (!rec || (rec.start && visiblePending < 2)) {
+        if (!rec) rec = request(n, { queued: visiblePending >= 2 });
+        else {
+          rec.epoch = epoch;
+          rec.start();
+        }
+        if (rec.pending) {
+          visiblePending++;
+          pending++;
+        }
       }
-      if (!rec) continue;
       rec.epoch = epoch;
       promote(rec);
       if (!rec.node) mount(n, rec);
@@ -917,7 +880,7 @@ export function openReader({
     // 不提供 stage 的独立阅读器仍按原来的 30 页窗口加载压缩 Blob。
     const slots = opt.preload >= 4 && !opt.original ? 2 : 1;
     for (let n = last + 1; n <= Math.min(last + opt.preload, pages); n++) {
-      const near = n <= last + warm;
+      const near = hot.has(n);
       let rec = cache.get(n);
       if (rec?.skipUntil > performance.now()) continue;
       if (rec?.skipUntil || (rec?.staged && near && stageFile)) {
@@ -925,11 +888,11 @@ export function openReader({
         rec = null;
       }
       if (!rec && pending < slots) {
-        rec = request(n, true, false, !!stageFile && !near);
+        rec = request(n, { prefetch: true, disk: !!stageFile && !near });
         pending++;
       }
       if (near && rec?.stageOnly && rec.pending) rec.read();
-      // 不按文件字节数猜测解码成本；预热严格限于下一组，退出此范围立即撤销位图。
+      // 超预算的图只保留压缩数据，避免被下一轮预读反复解码。
       if (near && rec?.blob) {
         rec.prefetch = true;
         paint(n, rec);
@@ -1136,7 +1099,6 @@ export function openReader({
     const now = performance.now();
     direction = 0;
     if (!strip() && spread(page, pages, opt)[0] !== spread(next, pages, opt)[0]) {
-      retainFrame();
       // 再次翻页时优先跟手；拖轨和合包刻度也不能排队播放中间动画。
       if (!instant && now - lastTurn > 135) direction = Math.sign(next - page);
       lastTurn = now;
@@ -1220,7 +1182,6 @@ export function openReader({
     arrange(a);
   }
   function layout(id) {
-    releaseFrame();
     entrance?.cancel();
     change({ layout: id });
     resetZoom();
@@ -1305,7 +1266,7 @@ export function openReader({
     if (id === 'retry') {
       const n = Number(btn.closest('.er-page').dataset.page);
       discard(n);
-      request(n, false, true);
+      request(n, { retry: true });
       update();
       return focus();
     }
@@ -1316,7 +1277,6 @@ export function openReader({
   });
   for (const id of ['rtl', 'soloCover'])
     on(ctl[id], 'change', () => {
-      releaseFrame();
       resetGesture();
       change({ [id]: ctl[id].checked });
       if (!strip()) go(page);
@@ -1647,7 +1607,6 @@ export function openReader({
     entrance?.cancel();
     brake();
     rail.destroy();
-    releaseFrame();
     host?.removeEventListener('message', context);
     observer.disconnect();
     cancelAnimationFrame(frame);

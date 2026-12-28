@@ -104,6 +104,16 @@ fn fake_favorites(o, host) {
 
 fn fake_request(o) {
     if o.url == forum() + "?act=Login&CODE=01" { return fake_login(o); }
+    // 资料请求只能从当前账号派生，不接受改址、自动会话、表单或额外 Cookie。
+    if o.url.starts_with(forum() + "?showuser=") {
+        if o.url != forum() + "?showuser=314" || o.proxy != "direct" || o.session != ()
+            || o.capture_session != () || o.form != () || o.method != ()
+            || o.headers.Cookie != "ipb_member_id=314; ipb_pass_hash=fixtureOnly" {
+            throw "资料请求越界";
+        }
+        fs_append(path_join(test_folder(), "calls.txt"), "profile\n");
+        return #{ status: 200, body: fs_read(path_join(test_folder(), "profile.html")) };
+    }
     if o.url.starts_with(forum()) { throw "不应发送其他论坛请求"; }
     let a = address(o.url);
     if a.host != "exhentai.org" && o.headers.Cookie.contains("igneous") { throw "跨站发送了 igneous"; }

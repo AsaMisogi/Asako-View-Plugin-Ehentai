@@ -266,7 +266,9 @@ function backoff(ms, signal) {
 }
 
 export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}) {
-  const authenticated = ['text', 'download'].includes(msg.op) || (msg.op === 'gallery' && !msg.offline);
+  // profile 与站点读请求共用同一套认证注入和切号中止边界，支持宿主会话和临时 Cookie。
+  const authenticated =
+    ['text', 'download', 'profile'].includes(msg.op) || (msg.op === 'gallery' && !msg.offline);
   if (authenticated) signal = signal ? AbortSignal.any([session.signal, signal]) : session.signal;
   const run = async () => {
     const req = { ...msg };

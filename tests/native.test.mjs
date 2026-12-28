@@ -49,6 +49,8 @@ test('真实宿主：状态不回传口令，入口限定论坛与剪贴板，�
 const signin = username => ({op:'login',username,password:'fixture & 测试'});
 const guest = [{data:{loggedIn:false, member:'', ex:false}}];
 const member = [{data:{loggedIn:true, member:'314', ex:false}}];
+// 密码登录可立即显示用户名，但后续 status 不保存或回送它。
+const signed = (name = 'success') => [{data:{...member[0].data,name}}];
 const calls = dir => readFileSync(join(tmp,dir,'calls.txt'),'utf8');
 
 test('论坛表单：仅 POST 一次，识别成功会话、禁止切号覆盖，退出后可再登', () => {
@@ -60,13 +62,13 @@ test('论坛表单：仅 POST 一次，识别成功会话、禁止切号覆盖�
     {op:'status',cookie:'igneous=fixture'}, {op:'status'},
   ]);
   assert.deepEqual(a[0], guest);
-  assert.deepEqual(a[1], member);
+  assert.deepEqual(a[1], signed());
   assert.deepEqual(a[2], member);
   assert.match(a[3].error, /请先退出/);
   assert.match(a[4].error, /请先退出/);
   assert.deepEqual(a[5], guest);
   assert.deepEqual(a[6], guest);
-  assert.deepEqual(a[7], member);
+  assert.deepEqual(a[7], signed('via-proxy'));
   assert.deepEqual(a[8], [{data:{loggedIn:true,member:'314',ex:true}}]);
   assert.deepEqual(a[9], member);
   assert.equal(calls('login'), 'POST\nPOST\n');
@@ -136,6 +138,31 @@ const sorted = {...favorites,url:favorites.url+'?inline_set=fs_f&favcat=0&f_sear
 const log = dir => readFileSync(join(tmp,dir,'favorites.log'),'utf8').trim().split('\n');
 const data = value => [{data:value}];
 
+test('用户资料：拒绝串号，限定论坛凭据，名称按链接、资料栏、标题提取纯文本', () => {
+  const dir = 'profile', root = join(tmp,dir);
+  mkdirSync(root);
+  const req = {op:'profile', member:'314', proxy:'direct', url:'https://elsewhere.invalid/'};
+  const manual = {...req,cookie:'ipb_member_id=314; ipb_pass_hash=fixtureOnly; igneous=ignore; sp=sort'};
+  const title = '<title>  秋 &amp; 冬 - E-Hentai Forums </title>';
+  const profile = '<div id="profilename"> <em>星河</em> </div>';
+  const own = '<a href="index.php?x=1&amp;showuser=314&amp;view=full"> <b>春 &amp; 夏</b> &lt;海&gt; &quot;山&quot; &#39;月&#039; </a>';
+  writeFileSync(join(root,'profile.html'), title + profile +
+    '<script>var secret="fixtureOnly";</script><a href="?showuser=3140">别人</a>' + own);
+  const a = run(dir,[{op:'profile'},{...manual,member:'315'},manual,signin('success'),req,{op:'status'}]);
+  assert.deepEqual(a[0],data({loggedIn:false,member:'',name:''}));
+  assert.match(a[1].error,/账号已改变/);
+  const expected = data({member:'314',name:'春 & 夏 <海> "山" \'月\''});
+  assert.deepEqual(a.slice(2),[expected,signed(),expected,member]);
+  assert.equal(calls(dir),'profile\nPOST\nprofile\n');
+  assert.doesNotMatch(JSON.stringify(a),/fixtureOnly|igneous|ipb_|<script|<a |<b>/);
+  for (const [html,name] of [[title+profile,'星河'],[title,'秋 & 冬'],
+    ['<a href="?showuser=314">'+'月'.repeat(130)+'</a>','月'.repeat(120)],
+    ['<title>Just a moment…</title>',''],['<span id=profilename>fixtureOnly</span>','']]) {
+    writeFileSync(join(root,'profile.html'), html);
+    assert.deepEqual(run(dir,[req]),[data({member:'314',name})]);
+  }
+});
+
 test('收藏排序的 302：只提交一次设置，立即使用更新的同源偏好并保留分组和搜索', () => {
   const ex = {...favorites,url:'https://exhentai.org/favorites.php'};
   const a = run('pref', [
@@ -145,8 +172,8 @@ test('收藏排序的 302：只提交一次设置，立即使用更新的同源�
     {op:'logout'}, signin('success'), favorites, ex,
   ]);
   assert.deepEqual(a, [
-    member,data('filtered'),data('sorted'),data('default'),data('sorted'),data('sorted'),data('sorted'),member,
-    data('<p>春</p>'),guest,member,data('default'),data('default'),
+    signed(),data('filtered'),data('sorted'),data('default'),data('sorted'),data('sorted'),data('sorted'),member,
+    data('<p>春</p>'),guest,signed(),data('default'),data('default'),
   ]);
   assert.deepEqual(log('pref'),Array(10).fill('capture'));
   assert.doesNotMatch(JSON.stringify(a),/fixtureOnly|intruder|ipb_|sk=|sp=|uconfig=/);
@@ -160,7 +187,7 @@ test('旧宿主、游客、手动 Cookie 均不读写偏好会话，也不能指
     {...favorites,cookie:'igneous=manual'}, favorites,
   ]);
   assert.deepEqual(a, [
-    data('default'),member,data('filtered'),data('filtered'),data('default'),
+    data('default'),signed(),data('filtered'),data('filtered'),data('default'),
     data('default'),data('manual'),data('default'),data('sorted'),
   ]);
   assert.deepEqual(log('plain'),['plain','capture','capture','plain','plain','plain','plain','plain','plain','capture']);

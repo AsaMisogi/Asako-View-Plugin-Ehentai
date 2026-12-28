@@ -596,11 +596,23 @@ export class Site {
   // 用户中心和默认标签组均位于 E 站，即使浏览的画廊来自 Ex。
   async quota(signal) {
     const root = await this.html(ORIGIN.eh + '/home.php', signal);
-    const box = root.querySelector('.homebox input[value="Reset Quota"]')?.closest('.homebox');
-    if (!box) return null;
-    const usage = box.querySelector('p > strong:first-child')?.parentElement;
-    const total = count(text(usage, 'strong:nth-child(3)'));
-    return total ? { used: count(text(usage, 'strong:first-child')), total } : null;
+    // 零用量时可能没有重置按钮；优先定位用量句，避免误读同栏的重置费用。
+    const limit = /towards\s+a\s+limit\s+of/i;
+    for (const box of all(root, '.homebox')) {
+      const body = text(box);
+      if (!limit.test(body) && !/image\s+limits/i.test(body) &&
+          !box.querySelector('input[value="Reset Limit"], input[value="Reset Quota"], input[name="reset_imagelimit"]'))
+        continue;
+      const paragraphs = all(box, 'p');
+      const usage = paragraphs.find((p) => limit.test(text(p))) ||
+        paragraphs.find((p) => p.querySelectorAll('strong').length >= 2) || box;
+      const values = all(usage, 'strong').slice(0, 2).map((el) => text(el));
+      const pair = values.length === 2 && values.every((v) => /^[\d,]+$/.test(v))
+        ? values
+        : body.match(/at\s+([\d,]+)\s+towards\s+a\s+limit\s+of\s+([\d,]+)/i)?.slice(1);
+      if (pair && count(pair[1]) > 0) return { used: count(pair[0]), total: count(pair[1]) };
+    }
+    return null;
   }
 
   async stats(item, signal) {
