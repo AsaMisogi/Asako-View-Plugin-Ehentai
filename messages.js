@@ -505,15 +505,49 @@ export const tr = translator({
   // 论坛资料在首屏之后加载，缺失时仍可查看会员编号和配额。
   '用户名 / 名称': ['Username / display name', 'ユーザー名 / 表示名'],
   '正在读取…': ['Loading…', '読み込み中…'],
+  '需网页验证': ['Verification required', 'ウェブ認証が必要です'],
   '暂未获取': ['Unavailable', '未取得'],
   '会员编号': ['Member ID', '会員番号'],
   '已提供 igneous': ['igneous supplied', 'igneous 設定済み'],
   '未提供 igneous': ['No igneous supplied', 'igneous 未設定'],
   '检查账号与图片配额': ['Check account and image quota', 'アカウントと画像の利用枠を確認'],
   '已用配额：{0} / {1}': ['Image quota used: {0} / {1}', '画像利用枠：{0} / {1} 使用'],
-  '站点未提供配额，请检查会话和网络。': [
-    'Quota unavailable. Check your session and connection.',
-    '利用枠を取得できません。ログイン状態と接続をご確認ください。',
+  '正在检查图片配额…': ['Checking image quota…', '画像利用枠を確認中…'],
+  '图片配额：{0}': ['Image quota: {0}', '画像利用枠：{0}'],
+  '图片配额按 IP 计算，当前未受限。站点不显示用量数字。': [
+    'Image limits are based on your IP. No restrictions are in effect. The site does not show usage figures.',
+    '画像利用枠は IP 単位です。現在は制限されておらず、使用量の数値は表示されません。',
+  ],
+  '当前 IP 请求过多，只能查看低分辨率图片。请稍后再试。': [
+    'Too many requests from this IP. Only low-resolution images are available. Try again later.',
+    'この IP からのアクセスが多いため、低解像度の画像のみ閲覧できます。しばらくしてから再試行してください。',
+  ],
+  '图片配额按 IP 计算，站点未列出账号用量。': [
+    'Image limits are based on your IP. No per-account usage is shown.',
+    '画像利用枠は IP 単位です。アカウントごとの使用量は表示されません。',
+  ],
+  '图片配额：无限制': ['Image quota: unlimited', '画像利用枠：無制限'],
+  '用户中心只列出了重置费用，没有显示图片用量。': [
+    'My Home shows only the reset cost, not image usage.',
+    'My Home にはリセット費用のみが表示され、画像使用量の記載はありません。',
+  ],
+  '无法识别配额内容，请在 E-Hentai 的 My Home → Image Limits 核对。': [
+    'Could not read the quota. Check My Home → Image Limits on E-Hentai.',
+    '利用枠を読み取れません。E-Hentai の My Home → Image Limits をご確認ください。',
+  ],
+  '论坛昵称：{0}': ['Forum display name: {0}', 'フォーラムの表示名：{0}'],
+  '在浏览器查看论坛资料': ['View forum profile in browser', 'ブラウザーでプロフィールを開く'],
+  '本地显示名': ['Local display name', 'ローカル表示名'],
+  '设置本地显示名': ['Set local display name', 'ローカル表示名を設定'],
+  '修改本地显示名': ['Edit local display name', 'ローカル表示名を変更'],
+  '按会员编号保存在本机，不会发送给站点。': [
+    'Saved on this device by member ID. Never sent to the site.',
+    '会員番号ごとにこの端末に保存します。サイトには送信しません。',
+  ],
+  '请填写显示名，不要填写 Cookie。': ['Enter a display name, not cookies.', 'Cookie ではなく表示名を入力してください。'],
+  '无法保存显示名，请检查本机存储空间。': [
+    'Could not save the name. Check available storage on this device.',
+    '表示名を保存できません。端末の空き容量をご確認ください。',
   ],
   '更新临时 Cookie': ['Update temporary cookies', '一時 Cookie を更新'],
   '退出登录': ['Sign out', 'ログアウト'],
@@ -712,9 +746,9 @@ export const tr = translator({
     'Downloads, favorites and bookmarks will stay.',
     'ダウンロード、お気に入り、しおりは残ります。',
   ],
-  'ASV-Hentai 1.6.4 · 推荐 AsakoView 1.6.0+': [
-    'ASV-Hentai 1.6.4 · AsakoView 1.6.0+ recommended',
-    'ASV-Hentai 1.6.4 · AsakoView 1.6.0 以降を推奨',
+  'ASV-Hentai 1.6.5 · 推荐 AsakoView 1.6.0+': [
+    'ASV-Hentai 1.6.5 · AsakoView 1.6.0+ recommended',
+    'ASV-Hentai 1.6.5 · AsakoView 1.6.0 以降を推奨',
   ],
   '登录状态已改变，下载已暂停。': [
     'Sign-in changed. Downloads paused.',

@@ -158,11 +158,54 @@ test('用户资料：拒绝串号，限定论坛凭据，名称按链接、资�
   for (const [html,name] of [[title+profile,'星河'],[title,'秋 & 冬'],
     ['<SCRIPT type="text/javascript">var a="<a href=\'?showuser=314\'>fake</a>";</SCRIPT><div id="profilename"><div>朝禊</div></div>','朝禊'],
     ['<title>白夜 - Viewing Profile - E-Hentai Forums</title>','白夜'],
+    ['<script>if(a < b && c > d) foo("<a href=\'?showuser=314\'>fake</a>")</SCRIPT>' +
+      '<table class="ipbtable"><tr><td><DIV\nID = \'profilename\'><div><div>朝</div> 日</div><br>Rank</DIV></td></tr></table>', '朝 日'],
+    ['<div class="home"><b><a title="春 > 秋" HREF="https://forums.e-hentai.org/index.php?showuser=314">四季</a></b></div>', '四季'],
+    ['<!-- <a href="?showuser=314">假名</a> --><a href="https://elsewhere.invalid/?showuser=314">假名</a>' +
+      '<a href="?showuser=314&amp;showuser=999">假名</a><span id="profilename"><b>星<script>privateBody</script></b>Rank</span>', '星'],
+    ['<div id="profilename"><span>cf_clearance=privateBody</span></div>', ''],
+    ['<script>var s = "id";</SCRIPT ><a title=\' href="?showuser=314" \' href="?showuser=3140">别名</a>'+
+      '<DIV title="other id here" ID="profilename"><b>正确名</b></DIV>', '正确名'],
+    ['same', '朝日'],
     ['<a href="?showuser=314">'+'月'.repeat(130)+'</a>','月'.repeat(120)],
     ['<title>Just a moment…</title>',''],['<span id=profilename>fixtureOnly</span>','']]) {
     writeFileSync(join(root,'profile.html'), html);
     assert.deepEqual(run(dir,[req]),[data({member:'314',name})]);
   }
+});
+
+test('账户检查：论坛验证、登录跳转、限流与网络错误可区分；资料入口只打开当前会员', () => {
+  const dir = 'account-check', root = join(tmp,dir);
+  mkdirSync(root);
+  const auth = {member:'314', proxy:'direct', cookie:'ipb_member_id=314; ipb_pass_hash=fixtureOnly; igneous=ignore'};
+  const profile = {...auth,op:'profile'};
+  const home = {...auth,op:'text',url:'https://e-hentai.org/home.php'};
+  for (const [body,forumReason,homeReason] of [
+    ['challenge',/Cloudflare/,/浏览器验证/],
+    ['header-only',/Cloudflare/,/浏览器验证/],
+    ['forbidden',/拒绝访问/,/拒绝访问/],
+    ['throttle',/频繁/,/频繁/],
+    ['offline',/超时/,/超时/],
+    ['bounce',/要求跳转/,/E-Hentai 要求重新登录/],
+    ['foreign',/要求跳转/,/要求跳转/],
+    ['other',/要求跳转/,/要求跳转/],
+  ]) {
+    writeFileSync(join(root,'profile.html'),body);
+    writeFileSync(join(root,'home.html'),body);
+    const a=run(dir,[profile,home]);
+    assert.match(a[0].error,forumReason,body);
+    assert.match(a[1].error,homeReason,body);
+    assert.doesNotMatch(JSON.stringify(a),/fixtureOnly|privateBody|ipb_|<title>|ignore/);
+  }
+  assert.equal(calls(dir),'profile\nhome\n'.repeat(8));
+  const open={...auth,op:'openProfile',url:'https://elsewhere.invalid/'};
+  writeFileSync(join(root,'home.html'),'<script>privateBody</script><p>Image Limits</p>');
+  const a=run(dir,[open,{...open,member:'315'},{op:'openProfile'},home]);
+  assert.match(a[0][0].action,/https:\/\/forums\.e-hentai\.org\/index\.php\?showuser=314"/);
+  assert.doesNotMatch(JSON.stringify(a),/fixtureOnly|privateBody|ipb_|elsewhere|ignore/);
+  assert.match(a[1].error,/账号已改变/);
+  assert.match(a[2].error,/请先登录/);
+  assert.deepEqual(a[3],data('<p>Image Limits</p>'));
 });
 
 test('收藏排序的 302：只提交一次设置，立即使用更新的同源偏好并保留分组和搜索', () => {

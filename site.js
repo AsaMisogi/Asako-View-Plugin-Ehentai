@@ -451,6 +451,74 @@ function parseMyTags(root) {
     .filter(Boolean);
 }
 
+// My Home 有两套配额：账号按数字计量，IP 只显示限制状态。IP 页唯一的
+// strong 往往是 24 小时解锁费用（GP），绝不能和别处的数字拼成「已用 / 上限」。
+function imageQuota(root) {
+  const clean = (node) => text(node).replace(/\s+/g, ' ');
+  const body = clean(root);
+  if (/your IP is currently restricted to lower[- ]resolution images/i.test(body))
+    return { state: 'ip-restricted' };
+  if (/currently using IP[- ]based limits/i.test(body))
+    return { state: /no restrictions are currently in effect/i.test(body) ? 'ip-normal' : 'ip' };
+
+  const number = (s) => {
+    const v = s.trim();
+    if (!/^(?:\d+|\d{1,3}(?:[, ]\d{3})+)$/.test(v)) return NaN;
+    const n = Number(v.replace(/[, ]/g, ''));
+    return Number.isSafeInteger(n) ? n : NaN;
+  };
+  const pair = (a, b) => {
+    const used = number(a), total = number(b);
+    return used >= 0 && total > 0 ? { used, total } : null;
+  };
+  // 先匹配完整用量句，容器改名或没有重置按钮也能识别。空格可能是千位分隔符。
+  const usage = /(?:at|used)\s*([\d, ]+?)\s*towards\s+(?:a|your(?:\s+account)?)\s+limit\s+of\s*([\d, ]+)/i;
+  const match = body.match(usage);
+  if (match && !/^\s*(?:k?GP|credits)\b/i.test(body.slice(match.index + match[0].length)))
+    return pair(match[1], match[2]);
+
+  // “清掉 Cookie 会恢复 IP 限制”也可能出现在按账号计量的页面，不能只查 IP-based 一词。
+  if (root.querySelector('input[value*="Unlock Quota" i]') || /unlock a high-resolution quota/i.test(body))
+    return { state: 'ip' };
+  const boxes = all(root, '.homebox');
+  for (const box of boxes) {
+    const heading = box.previousElementSibling;
+    const label = (heading?.matches('h1,h2,h3,h4') ? clean(heading) + ' ' : '') + clean(box);
+    const reset = box.querySelector('input[value*="Reset" i], input[name*="reset" i]');
+    if (!/image\s+limits?/i.test(label) && !reset) continue;
+    if (/\bunlimited\b|no image limits?\b/i.test(label)) return { state: 'unlimited' };
+    // 老模板把两个数放在同一段，费用另起一段。不要跨段拼数，也不读其它统计框。
+    const paragraphs = all(box, 'p');
+    for (const line of paragraphs.length ? paragraphs : [box]) {
+      if (/(?:k?GP|credits)\b|\b(?:cost|spending)\b/i.test(clean(line))) continue;
+      const values = all(line, 'strong, b').map(clean);
+      if (values.length === 2) {
+        const result = pair(...values);
+        if (result) return result;
+      }
+    }
+    if ((reset || /reset|spending/i.test(label)) && /(?:k?GP|credits)\b/i.test(label))
+      return { state: 'cost-only' };
+  }
+  if (!boxes.length && !/image\s+limits?/i.test(body))
+    return { state: 'missing' };
+  return null;
+}
+
+// 仅接受主站指向同一会员的论坛资料链接。标题、设置档名称、上传者都不是账号名。
+function homeName(root, member) {
+  if (!member) return '';
+  for (const link of all(root, 'a[href]')) {
+    const url = absolute(attr(link, 'href'), ORIGIN.eh);
+    if (url?.origin !== 'https://forums.e-hentai.org' || url.pathname !== '/index.php') continue;
+    const ids = url.searchParams.getAll('showuser');
+    const name = text(link);
+    if (ids.length === 1 && ids[0] === member && name && !/(?:ipb_\w+|igneous|cf_clearance|apikey)\s*=/i.test(name))
+      return Array.from(name).slice(0, 120).join('');
+  }
+  return '';
+}
+
 export class Site {
   constructor(site, request) {
     this.site = site;
@@ -594,39 +662,13 @@ export class Site {
   }
 
   // 用户中心和默认标签组均位于 E 站，即使浏览的画廊来自 Ex。
-  async quota(signal) {
+  async accountHome(member, signal) {
     const root = await this.html(ORIGIN.eh + '/home.php', signal);
-    // 真实站点的 Image Limits 标题常位于 .homebox 之前，文案可能为
-    // "towards a limit of" 或 "towards your account limit of"，零用量时也可能无重置按钮。
-    const limit = /towards\s+(?:a|your(?:\s+\w+)*)\s+limit\s+of/i;
-    const phrase = /(?:at|used)\s+([\d,\s]+?)\s+towards\s+(?:a|your(?:\s+\w+)*)\s+limit\s+of\s+([\d,\s]+)/i;
-    const boxes = all(root, '.homebox');
-    for (const box of boxes) {
-      const body = text(box);
-      const heading = text(box.previousElementSibling);
-      if (
-        !limit.test(body) &&
-        !/image\s+limits?/i.test(body) &&
-        !/image\s+limits?/i.test(heading) &&
-        !box.querySelector('input[value*="Reset" i], input[name*="reset" i]')
-      )
-        continue;
-      const paragraphs = all(box, 'p');
-      const usage =
-        paragraphs.find((p) => limit.test(text(p))) ||
-        paragraphs.find((p) => p.querySelectorAll('strong, b').length >= 2) ||
-        box;
-      const usageText = text(usage);
-      const matched = usageText.match(phrase);
-      if (matched && count(matched[2]) > 0) return { used: count(matched[1]), total: count(matched[2]) };
-      const values = all(usage, 'strong, b').slice(0, 2).map((el) => text(el));
-      if (values.length === 2 && values.every((v) => /^[\d,\s]+$/.test(v)) && count(values[1]) > 0)
-        return { used: count(values[0]), total: count(values[1]) };
-    }
-    // 兜底扫描整页文本，避免站点调整外层容器类名后漏判。
-    const fallback = text(root).match(phrase);
-    if (fallback && count(fallback[2]) > 0) return { used: count(fallback[1]), total: count(fallback[2]) };
-    return null;
+    return { name: homeName(root, member), quota: imageQuota(root) };
+  }
+
+  async quota(signal) {
+    return (await this.accountHome('', signal)).quota;
   }
 
   async stats(item, signal) {

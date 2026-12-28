@@ -45,6 +45,11 @@ const messages = {
   // 画廊、收藏和站点交互（site.js）。
   '不支持的站点': ['Unsupported site.', 'このサイトには対応していません。'],
   '画廊编号或链接有误': ['Invalid gallery ID or link.', 'ギャラリーの ID またはリンクが正しくありません。'],
+  '论坛要求 Cloudflare 验证，插件无法读取昵称。': ['The forum requires Cloudflare verification, so the plugin cannot read your display name.', 'フォーラムで Cloudflare 認証が必要なため、表示名を取得できません。'],
+  'E-Hentai 要求重新登录，请更新会话后再检查': ['E-Hentai requires sign-in. Sign in again and retry.', 'E-Hentai で再ログインが必要です。ログインし直して再度確認してください。'],
+  '主站返回的页面没有 Image Limits，请在 E-Hentai 的 My Home 确认登录状态。': ['This page has no Image Limits section. Check your sign-in status under My Home on E-Hentai.', 'このページには Image Limits がありません。E-Hentai の My Home でログイン状態を確認してください。'],
+  '论坛资料页中未找到这个会员的名称。': ['No name was found for this member on the forum profile page.', 'フォーラムのプロフィールにこの会員の名前が見つかりません。'],
+  '请求未完成，请重试或检查扩展版本。': ['The request failed. Retry or check the plugin version.', 'リクエストに失敗しました。再試行するか、プラグインのバージョンをご確認ください。'],
   '站点返回空页面，请检查登录状态和站点访问权限': ['The site returned an empty page. Check your sign-in status and access permissions.', '空のページが返されました。ログイン状態と閲覧権限を確認してください。'],
   '站点已限制当前网络的访问，请稍后再试': ['The site is limiting access from this network. Try again later.', 'このネットワークからのアクセスが制限されています。しばらくしてから再試行してください。'],
   '图片额度已用完，请稍后再试': ['Image quota reached. Try again later.', '画像の閲覧上限に達しました。しばらくしてから再試行してください。'],
@@ -206,6 +211,15 @@ const sdk = {
   invalid_length: '读取图片失败，请重试',
   invalid_chunk: '读取图片失败，请重试',
 };
+
+// 账号面板只展示固定文案和数字状态码。即使底层异常含请求详情，也不原样输出。
+export function accountError(error) {
+  const reason = errorReason(error);
+  if (Object.hasOwn(sdk, reason) || Object.hasOwn(messages, reason) ||
+      /^(?:站点返回 HTTP \d{3}|响应超过 \d+ 字节)$/.test(reason))
+    return errorText(reason);
+  return t('请求未完成，请重试或检查扩展版本。');
+}
 
 // 只识别本扩展和 SDK 明确定义的提示。来自网站和系统的自由文本原样保留。
 export function errorText(error) {

@@ -102,17 +102,45 @@ fn fake_favorites(o, host) {
     throw "收藏夹或查询条件有误";
 }
 
+// 重放匿名探测的 403 / 302 以及合成的已登录响应，不接入任何真实会话。
+fn fake_account_response(file) {
+    let body = fs_read(path_join(test_folder(), file));
+    switch body {
+        "challenge" => #{status:403,headers:#{"cf-mitigated":"challenge"},body:"<title>Just a moment...</title>"},
+        "header-only" => #{status:200,headers:#{"cf-mitigated":"challenge"},body:"privateBody"},
+        "forbidden" => #{status:403,body:"privateBody"},
+        "throttle" => #{status:429,body:"privateBody"},
+        "offline" => { throw "HTTPS 请求超时"; },
+        "bounce" => #{status:302,redirect_url:site(false)+"/bounce_login.php?b=privateBody",body:""},
+        "foreign" => #{status:302,redirect_url:"https://elsewhere.invalid/?showuser=314",body:""},
+        "other" => #{status:302,redirect_url:forum()+"?showuser=3140",body:""},
+        "same" => #{status:302,redirect_url:forum()+"?view=full&showuser=314",body:""},
+        _ => #{status:200,body:body}
+    }
+}
+
 fn fake_request(o) {
     if o.url == forum() + "?act=Login&CODE=01" { return fake_login(o); }
     // 资料请求只能从当前账号派生，不接受改址、自动会话、表单或额外 Cookie。
-    if o.url.starts_with(forum() + "?showuser=") {
-        if o.url != forum() + "?showuser=314" || o.proxy != "direct" || o.session != ()
+    if o.url.starts_with(forum() + "?showuser=") || o.url == forum() + "?view=full&showuser=314" {
+        if !(o.url in [forum() + "?showuser=314", forum() + "?view=full&showuser=314"]) || o.proxy != "direct" || o.session != ()
             || o.capture_session != () || o.form != () || o.method != ()
+            || o.headers["User-Agent"] != "ASV-Hentai/1.6.5"
             || o.headers.Cookie != "ipb_member_id=314; ipb_pass_hash=fixtureOnly" {
             throw "资料请求越界";
         }
         fs_append(path_join(test_folder(), "calls.txt"), "profile\n");
-        return #{ status: 200, body: fs_read(path_join(test_folder(), "profile.html")) };
+        if o.url.contains("view=full") { return #{status:200,body:"<div id='profilename'><b>朝日</b></div>"}; }
+        return fake_account_response("profile.html");
+    }
+    if o.url == site(false) + "/home.php" {
+        if o.proxy != "direct" || o.session != () || o.capture_session != () || o.form != () || o.method != ()
+            || o.headers["User-Agent"] != "ASV-Hentai/1.6.5"
+            || o.headers.Cookie != "nw=1; datatags=1; ipb_member_id=314; ipb_pass_hash=fixtureOnly" {
+            throw "配额请求越界";
+        }
+        fs_append(path_join(test_folder(), "calls.txt"), "home\n");
+        return fake_account_response("home.html");
     }
     if o.url.starts_with(forum()) { throw "不应发送其他论坛请求"; }
     let a = address(o.url);

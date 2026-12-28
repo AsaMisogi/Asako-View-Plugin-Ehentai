@@ -1,5 +1,6 @@
 import { setLanguage, htmlLocale } from './i18n.js';
 import { tr } from './messages.js';
+import { accountError } from './errors.js';
 import { parseGalleryURL, galleryURL } from './site.js';
 import { filters, filterSummary, snapshot, sameSearch, editGalleryFilters } from './search.js';
 import { openReader } from './reader.js';
@@ -315,10 +316,18 @@ function patchShortcuts() {
   const pin = $('.pin-search');
   if (pin) syncPin(pin, here);
 }
+// 只有用户明确保存的本地别名才按会员号写入；不持久化论坛返回值或密码登录名。
+const aliasKey = () => 'alias.' + me.member;
+function localAlias() {
+  const value = me.loggedIn && get(aliasKey());
+  return typeof value === 'string' ? value : '';
+}
+const accountName = () => me.name || me.homeName || '';
+
 // 名称只作纯文本展示。辅助技术始终读出按钮用途，完整名称与编号留给悬停提示。
 function accountLabel() {
   const button = rail.querySelector('.rail-footer button');
-  const name = me.loggedIn ? me.name || tr('已登录') : tr('登录');
+  const name = me.loggedIn ? localAlias() || accountName() || tr('已登录') : tr('登录');
   if (button.lastChild.textContent !== name) button.lastChild.textContent = name;
   button.title = me.loggedIn ? name + ' · #' + me.member : name;
   button.setAttribute('aria-label', me.loggedIn ? tr('管理账号') : tr('登录'));
@@ -3206,33 +3215,131 @@ function logout() {
     },
   );
 }
-// 只在当前会员的内存快照中合并请求和缓存名称；切号即换快照，旧回复不能写入新账号。
-// 账号资料是附加信息，失败时保留密码登录已知的用户名，下一次打开面板可重试。
+// 资料回退和配额共用同一次主站请求。只合并进行中的请求，不缓存 HTML 或旧配额。
+// 后台最多尝试一次回退；用户主动检查时重新取值，论坛和主站互不阻塞。
+function readHome(owner, signal) {
+  if (!owner.homeTask || owner.homeSignal?.aborted) {
+    owner.homeTried = true;
+    owner.homeSignal = signal;
+    const task = api('eh').accountHome(owner.member, signal)
+      .then(({ name, quota }) => {
+        if (me === owner && !signal?.aborted && name) {
+          owner.homeName = name;
+          accountLabel();
+        }
+        return { quota };
+      })
+      .catch((error) => ({ error: accountError(error) }))
+      .finally(() => {
+        if (owner.homeTask === task) {
+          delete owner.homeTask;
+          delete owner.homeSignal;
+        }
+      });
+    owner.homeTask = task;
+  }
+  return owner.homeTask;
+}
+
 function loadProfile(refresh = false) {
   const owner = me;
   if (!owner.loggedIn || !owner.member || (owner.profiled && !refresh)) return;
   if (!owner.profileTask) {
-    owner.profileTask = invoke({ op: 'profile' }, { priority: 2, timeoutMs: 15000 })
+    owner.profileTask = invoke({ op: 'profile' }, { priority: 2, timeoutMs: 35000 })
       .then((result) => {
-        if (owner !== me || result?.member !== owner.member || !result.name) return;
+        if (owner !== me) return;
+        // 缺失或不匹配的会员号不是“昵称为空”，不得用主站请求掩盖身份不符。
+        if (!result) return { message: accountError('请求未完成，请重试或检查扩展版本。') };
+        if (result.member !== owner.member) return { message: accountError('登录账号已改变，请重新打开扩展') };
+        if (!result.name) throw Error('论坛资料页中未找到这个会员的名称。');
         owner.name = result.name;
         owner.profiled = true;
         accountLabel();
       })
-      .catch(() => {})
+      .catch(async (error) => {
+        if (owner !== me) return;
+        // 密码登录的已知用户名优先于主站链接。刷新失败也保留上次成功的名称。
+        const reason = errorReason(error);
+        if (!owner.name && !owner.homeTried && reason !== '登录账号已改变，请重新打开扩展')
+          await readHome(owner);
+        return {
+          verification: reason.startsWith('论坛要求 Cloudflare 验证'),
+          message: accountError(error),
+        };
+      })
       .finally(() => { delete owner.profileTask; });
   }
   return owner.profileTask;
 }
+
+function quotaText(data) {
+  if (data?.total) return tr('已用配额：{0} / {1}', data.used, data.total);
+  switch (data?.state) {
+    case 'ip-normal': return tr('图片配额按 IP 计算，当前未受限。站点不显示用量数字。');
+    case 'ip-restricted': return tr('当前 IP 请求过多，只能查看低分辨率图片。请稍后再试。');
+    case 'ip': return tr('图片配额按 IP 计算，站点未列出账号用量。');
+    case 'unlimited': return tr('图片配额：无限制');
+    case 'missing': return errorText('主站返回的页面没有 Image Limits，请在 E-Hentai 的 My Home 确认登录状态。');
+    case 'cost-only': return tr('用户中心只列出了重置费用，没有显示图片用量。');
+    default: return tr('无法识别配额内容，请在 E-Hentai 的 My Home → Image Limits 核对。');
+  }
+}
+
+// 别名只改变本机显示。编辑时不改变登录资料，也不把输入交给宿主或站点。
+function aliasEditor(owner, render) {
+  const field = input(tr('本地显示名'), localAlias());
+  field.autocomplete = 'off';
+  field.maxLength = 48;
+  const editor = h('div', 'stack');
+  function save(value) {
+    if (owner !== me || !editor.isConnected) return;
+    if (/(?:ipb_member_id|ipb_pass_hash|igneous|cf_clearance)\s*=/i.test(value))
+      return problem(tr('请填写显示名，不要填写 Cookie。'));
+    try {
+      put(aliasKey(), value || null);
+    } catch {
+      return problem(tr('无法保存显示名，请检查本机存储空间。'));
+    }
+    accountLabel();
+    render();
+  }
+  field.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.isComposing) save(field.value.trim());
+  };
+  editor.append(
+    field,
+    h('small', '', tr('按会员编号保存在本机，不会发送给站点。')),
+    buttons(
+      btn(tr('保存'), null, () => save(field.value.trim()), 'primary'),
+      btn(tr('取消'), null, render),
+      !!localAlias() && btn(tr('清空'), null, () => save(''), 'link'),
+    ),
+  );
+  return editor;
+}
+
 function account() {
   if (!me.loggedIn) return signin();
   const current = me;
-  const name = h('strong', 'account-name', me.name || tr('正在读取…'));
+  const name = h('strong', 'account-name', accountName() || tr('正在读取…'));
+  const notice = h('p', 'muted');
+  notice.setAttribute('role', 'status');
+  const alias = h('div', 'stack');
+  const open = btn(tr('在浏览器查看论坛资料'), 'open', (e) => attempt(async (owner) => {
+    problem('');
+    try {
+      await invoke({ op: 'openProfile' }, { signal: owner });
+    } catch (error) {
+      if (!owner.aborted) problem(accountError(error));
+    }
+  }, e.currentTarget), 'link');
+  notice.hidden = open.hidden = true;
   const quota = h(
     'p',
     'muted',
     isManual() ? tr('当前使用临时 Cookie，关闭此标签后失效。') : tr('使用宿主保存的论坛会话。'),
   );
+  quota.setAttribute('role', 'status');
   const signal = modal(
     tr('账号'),
     h(
@@ -3241,19 +3348,24 @@ function account() {
       row(tr('用户名 / 名称'), name),
       row(tr('会员编号'), h('strong', '', me.member)),
       row('ExHentai', h('span', '', me.ex ? tr('已提供 igneous') : tr('未提供 igneous'))),
+      notice,
+      alias,
       quota,
       btn(
         tr('检查账号与图片配额'),
         'refresh',
         (e) =>
           attempt(async (owner) => {
-            // 两项并行，分别就绪即更新；慢论坛或失败的资料请求不挡配额。
+            problem('');
+            quota.className = 'muted';
+            quota.textContent = tr('正在检查图片配额…');
+            const home = readHome(current, owner);
             updateName(true);
-            const data = await api('eh').quota(owner);
+            const result = await home;
             if (owner.aborted || current !== me) return;
-            quota.textContent = data
-              ? tr('已用配额：{0} / {1}', data.used, data.total)
-              : tr('站点未提供配额，请检查会话和网络。');
+            if (accountName()) name.textContent = accountName();
+            quota.className = !result.quota || result.quota.state === 'missing' ? 'problem' : '';
+            quota.textContent = result.error ? tr('图片配额：{0}', result.error) : quotaText(result.quota);
           }, e.currentTarget),
         'option',
       ),
@@ -3261,10 +3373,32 @@ function account() {
     ),
     [btn(tr('退出登录'), null, logout, 'danger'), btn(tr('完成'), null, dismiss, 'primary')],
   );
-  async function updateName(refresh) {
-    await loadProfile(refresh);
-    if (!signal.aborted && me === current) name.textContent = me.name || tr('暂未获取');
+  function showAlias() {
+    problem('');
+    const aliasName = localAlias();
+    const edit = btn(aliasName ? tr('修改本地显示名') : tr('设置本地显示名'), null, () => {
+      const editor = aliasEditor(current, showAlias);
+      alias.replaceChildren(editor);
+      editor.querySelector('input').focus();
+    }, 'link');
+    alias.replaceChildren(h('div', 'actions', edit, open));
+    if (aliasName) alias.prepend(row(tr('本地显示名'), h('strong', 'account-name', aliasName)));
   }
+  async function updateName(refresh) {
+    if (refresh) {
+      if (!accountName()) name.textContent = tr('正在读取…');
+      notice.hidden = open.hidden = true;
+    }
+    const issue = await loadProfile(refresh);
+    if (signal.aborted || me !== current) return;
+    name.textContent = accountName() || (issue?.verification ? tr('需网页验证') : tr('暂未获取'));
+    notice.hidden = open.hidden = !issue;
+    notice.textContent = !issue ? '' : issue.verification ? issue.message : tr('论坛昵称：{0}', issue.message);
+  }
+  showAlias();
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'shiori.1.' + aliasKey() && !alias.querySelector('input')) showAlias();
+  }, { signal });
   updateName(false);
 }
 // 登录窗口由宿主独立创建。只依据 init 的能力标记开放入口，不能用版本号猜测，
@@ -3676,7 +3810,7 @@ function settings(relabel = false, changes = { before: { ...prefs }, dirty: new 
     tr('设置'),
     content,
     [
-      h('small', 'muted', tr('ASV-Hentai 1.6.4 · 推荐 AsakoView 1.6.0+')),
+      h('small', 'muted', tr('ASV-Hentai 1.6.5 · 推荐 AsakoView 1.6.0+')),
       h('div', 'spacer'),
       btn(tr('完成'), 'tick', dismiss, 'primary'),
     ],
@@ -3738,6 +3872,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 window.addEventListener('storage', async (e) => {
   if (e.key === 'shiori.1.quick' && here) patchShortcuts();
+  if (here && me.loggedIn && e.key === 'shiori.1.' + aliasKey()) accountLabel();
   // 同账号的其他标签页只接收变更通知。重新从各自的登录会话取数据，
   // 不经 localStorage 传递画廊、分组、备注或会员号，临时会话独立。
   if (e.key === 'shiori.1.favorite-change' && here && me.loggedIn && !isManual()) {
@@ -3772,7 +3907,7 @@ window.addEventListener('storage', async (e) => {
       }
     }
   }
-  // 只广播一个随机的变更标记，既不共享临时 Cookie，也不存储会员号码。
+  // 登录变更只广播一个随机标记，不在通知里共享临时 Cookie 或会员号码。
   if (e.key !== 'shiori.1.session-change' || !here) return;
   resetMetadata();
   tasks.pauseAll();

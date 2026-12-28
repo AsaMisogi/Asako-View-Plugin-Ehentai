@@ -196,13 +196,16 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
             document.documentElement.dataset.profiles = window.calls.filter(c=>c.op==='profile').length;
             data = {member:m.member,name:m.cookie ? '临时读者' : '山岸 · Haru'};
             if (window.holdProfile) {
-              window.finishProfile = (name, error) => dispatch({type:'reply',id,data:{...data,name},error});
+              window.finishProfile = (name, error, member=m.member) => dispatch({type:'reply',id,data:{member,name},error});
               return;
             }
           }
           if (m.op === 'text') data = m.url.includes('/g/') ? detail : list;
-          if (m.url === 'https://e-hentai.org/home.php') data =
-            '<div class="homebox"><p>You are currently at <strong>0</strong> towards a limit of <strong>5,000</strong>.</p></div>';
+          if (m.url === 'https://e-hentai.org/home.php') {
+            if (window.homeError) return dispatch({ type: 'reply', id, error: window.homeError });
+            data = window.homeHTML ??
+              '<div class="homebox"><p>You are currently at <strong>0</strong> towards a limit of <strong>5,000</strong>.</p></div>';
+          }
           if (m.op === 'text' && window.autoPages) {
             const url = new URL(m.url);
             if (url.pathname === '/' && url.searchParams.has('next')) {
@@ -1076,7 +1079,114 @@ test('账号资料：已登录首屏不阻塞，面板合并请求，配额与�
   assert.deepEqual(errors,[]);
 });
 
-test('临时会话：资料失败静默降级，重新打开账号面板重试并显示名称', async t => {
+test('账号面板：论坛验证和 IP 配额分别呈现、主站请求去重，失败后可恢复', async t => {
+  const {tab,click,shot,errors} = await mount(t,true,false,false,'zh-CN',true);
+  const check = () => click('检查账号与图片配额','dialog');
+  const homes = () => tab.evaluate(()=>calls.filter(c=>c.url?.endsWith('/home.php')).length);
+  const challenge = 'Runtime error: 论坛要求 Cloudflare 验证，插件无法读取昵称。 (line 302, position 29)';
+  await tab.waitForSelector('html[data-profiles="1"]');
+  await tab.evaluate(() => {
+    window.homeHTML = '<h2>Image Limits</h2><div class="homebox"><p>You are currently using IP-based limits. No restrictions are currently in effect.</p><p>Unlock: <strong>20,000</strong> GP</p><input value="Unlock Quota"></div>';
+  });
+  await click('管理账号');
+  await check();
+  await tab.getByText(/按 IP 计算，当前未受限/).waitFor();
+  await tab.evaluate(err=>finishProfile('',err),challenge);
+  await tab.getByText(/Cloudflare/).waitFor();
+  await tab.getByText('需网页验证').waitFor();
+  assert.equal(await homes(),1);
+  assert.doesNotMatch(await tab.locator('dialog').innerText(),/20,000|站点未提供配额|Runtime error/);
+  assert.equal(await tab.evaluate(()=>calls.some(c=>c.op==='openProfile')),false);
+  await shot('profile-ip');
+  await click('在浏览器查看论坛资料');
+  assert.deepEqual(await tab.evaluate(()=>calls.find(c=>c.op==='openProfile')),{op:'openProfile',member:'456',proxy:'direct'});
+  await tab.evaluate(()=>{
+    window.homeHTML = '<a href="https://forums.e-hentai.org/index.php?showuser=456">主站读者</a>' +
+      '<p>Due to a high request rate, your IP is currently restricted to lower-resolution images.</p>';
+  });
+  await check();
+  await tab.waitForSelector('html[data-profiles="2"]');
+  await tab.evaluate(()=>finishProfile(''));
+  await tab.getByText(/只能查看低分辨率/).waitFor();
+  await tab.locator('dialog .account-name').getByText('主站读者').waitFor();
+  await tab.getByText(/资料页中未找到/).waitFor();
+  assert.equal(await homes(),2);
+  await tab.evaluate(()=>window.homeError='Runtime error: E-Hentai 要求重新登录，请更新会话后再检查 (line 4)');
+  await check();
+  await tab.waitForSelector('html[data-profiles="3"]');
+  await tab.evaluate(()=>finishProfile('','ipb_pass_hash=privateBody <title>private</title>'));
+  await tab.getByText(/要求重新登录/).waitFor();
+  await tab.getByText(/请求未完成/).waitFor();
+  assert.doesNotMatch(await tab.locator('dialog').innerText(),/private|ipb_|低分辨率/);
+  await tab.evaluate(()=>{window.homeError=''; window.homeHTML=undefined;});
+  await check();
+  await tab.waitForSelector('html[data-profiles="4"]');
+  await tab.evaluate(()=>finishProfile('论坛读者'));
+  await tab.getByText('已用配额：0 / 5000').waitFor();
+  await tab.locator('dialog .account-name').getByText('论坛读者').waitFor();
+  assert.doesNotMatch(await tab.locator('dialog').innerText(),/主站读者|要求重新登录|请求未完成|查看论坛资料/);
+  assert.deepEqual(errors,[]);
+});
+
+test('本地显示名：按会员隔离，重载保留，清空后恢复论坛名称，不发送给宿主',async t=>{
+  const {tab,click,shot,errors,initHost} = await mount(t,true,false,false,'zh-CN',true);
+  const manage = tab.getByRole('button',{name:'管理账号',exact:true});
+  const edit = async (label,value) => {
+    await click(label,'dialog');
+    await tab.getByPlaceholder('本地显示名').fill(value);
+    await click('保存','dialog');
+  };
+  await tab.waitForSelector('html[data-profiles="1"]');
+  await manage.click();
+  await edit('设置本地显示名','  海边 <img>  ');
+  assert.equal(await manage.innerText(),'海边 <img>');
+  await tab.getByText('海边 <img>',{exact:true}).last().waitFor();
+  await tab.evaluate(()=>finishProfile('论坛读者'));
+  await tab.locator('dialog').getByText('论坛读者').waitFor();
+  assert.equal(await manage.innerText(),'海边 <img>');
+  assert.equal(await tab.locator('dialog img').count(),0);
+  await edit('修改本地显示名','本机读者');
+  assert.equal(await manage.innerText(),'本机读者');
+  await click('检查账号与图片配额');
+  await tab.getByText('已用配额：0 / 5000').waitFor();
+  await tab.evaluate(()=>finishProfile('', 'Timeout'));
+  await tab.locator('dialog').getByText(/连接超时/).waitFor();
+  await shot('profile-alias');
+  await tab.evaluate(()=>window.holdProfile=false);
+  await click('更新临时 Cookie');
+  await tab.getByPlaceholder('粘贴 Cookie').fill('ipb_member_id=123; ipb_pass_hash=synthetic');
+  await click('载入 Cookie');
+  await manage.getByText('临时读者').waitFor();
+  await manage.click();
+  await tab.getByRole('button',{name:'设置本地显示名'}).waitFor();
+  assert.doesNotMatch(await tab.locator('dialog').innerText(),/本机读者/);
+  assert.doesNotMatch(await tab.evaluate(()=>JSON.stringify(calls)),/本机读者|海边 <img>/);
+  await tab.reload();
+  await initHost();
+  await tab.waitForSelector('html[data-profiles="1"]');
+  assert.equal(await manage.innerText(),'本机读者');
+  await manage.click();
+  await tab.locator('dialog').getByText('本机读者').waitFor();
+  await tab.evaluate(()=>finishProfile('论坛读者'));
+  await click('修改本地显示名');
+  await click('清空','dialog');
+  assert.equal(await manage.innerText(),'论坛读者');
+  assert.doesNotMatch(await tab.evaluate(()=>JSON.stringify(localStorage)),/本机读者|海边 <img>|论坛读者|synthetic|临时读者/);
+  assert.deepEqual(errors,[]);
+});
+
+test('资料回复会员不匹配时不更新昵称，也不自动发起主站查询', async t => {
+  const {tab, click, errors} = await mount(t,true,false,false,'zh-CN',true);
+  await tab.waitForSelector('html[data-profiles="1"]');
+  await click('管理账号');
+  await tab.evaluate(()=>finishProfile('其他账号',null,'457'));
+  await tab.getByText(/登录账号已改变/).waitFor();
+  assert.equal(await tab.evaluate(()=>calls.filter(c=>c.url?.endsWith('/home.php')).length),0);
+  assert.doesNotMatch(await tab.locator('dialog').innerText(),/其他账号/);
+  assert.deepEqual(errors,[]);
+});
+
+test('临时会话：资料失败不挡配额，重新打开账号面板重试并显示名称', async t => {
   const {tab,click,errors} = await mount(t);
   await tab.evaluate(()=>window.holdProfile=true);
   await click('登录','#rail');

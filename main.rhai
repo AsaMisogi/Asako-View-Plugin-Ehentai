@@ -149,60 +149,135 @@ fn login(m) {
     }
 }
 
-// 仅从论坛资料模板提取短文本。忽略大小写混用的 script 块（老版 IP.Board 常见
-// <SCRIPT> 或脚本字面量，不能直接套用严格的 without_scripts），绝不向页面回传 HTML。
-// 先取标签间的文字再解码实体，避免把名称里的字面尖括号误当成标签；&amp; 最后还原。
+// 属性值里的 > 不是标签末尾（例如 title="a > b"）。只在可能有歧义时逐字判断。
+// 返回 [标签, 紧随的文本]；不把任何标签或脚本片段交给界面。
+fn profile_part(node) {
+    let part = node.split(">", 2);
+    if part.len() != 2 || !part[1].contains(">") { return part; }
+    let quote = ();
+    for (c, i) in node.to_chars() {
+        if quote != () {
+            if c == quote { quote = (); }
+        } else if c == '"' || c == '\'' {
+            quote = c;
+        } else if c == '>' {
+            return [node.sub_string(0, i), node.sub_string(i + 1)];
+        }
+    }
+    []
+}
+
+// 只在真实的属性边界读 id / href。title 或 onclick 里的同名字样不算属性。
+fn profile_attr(tag, name) {
+    let key = " " + name;
+    if !tag.contains(key) { return ""; }
+    let quote = ();
+    for (c, i) in tag.to_chars() {
+        if quote != () {
+            if c == quote { quote = (); }
+        } else if c == '"' || c == '\'' {
+            quote = c;
+        } else if c == ' ' && tag.sub_string(i, key.len()) == key {
+            let rest = tag.sub_string(i + key.len());
+            rest.trim();
+            if rest.starts_with("=") { return attr_value(tag.sub_string(i), name); }
+        }
+    }
+    ""
+}
+
+fn forum_member_link(href, member) {
+    let parts = href.split("#", 2)[0].split("?", 2);
+    if parts.len() != 2 || !(parts[0] in ["", "index.php", "/index.php", forum(),
+        "//forums.e-hentai.org/index.php", "http://forums.e-hentai.org/index.php"]) { return false; }
+    let found = false;
+    for pair in parts[1].split("&") {
+        if !pair.starts_with("showuser=") { continue; }
+        if found || pair != "showuser=" + member { return false; }
+        found = true;
+    }
+    found
+}
+
 fn profile_name(html, member) {
-    let nodes = html.split("<");
-    let fallback = "";
-    let title = "";
-    let in_script = false;
-    for i in 1..nodes.len() {
-        let part = nodes[i].split(">", 2);
+    // 先排除原始脚本/样式和注释。脚本中的比较号或伪链接不能改变资料栏层级。
+    let skip = "";
+    let nodes = [];
+    for node in html.split("<").extract(1) {
+        if skip != "" {
+            if skip == "!--" {
+                if node.contains("-->") { skip = ""; }
+            } else if node.starts_with("/") {
+                let closing = node.split(">", 2)[0].to_lower();
+                closing.trim();
+                if closing == "/" + skip { skip = ""; }
+            }
+            continue;
+        }
+        if node.starts_with("!--") {
+            if !node.contains("-->") { skip = "!--"; }
+            continue;
+        }
+        let part = profile_part(node);
         if part.len() != 2 { continue; }
         let tag = part[0].to_lower();
         tag.replace('\n', ' '); tag.replace('\r', ' '); tag.replace('\t', ' ');
         tag.trim();
         let element = tag.split(" ", 2)[0];
-        if in_script {
-            if element == "/script" { in_script = false; }
-            continue;
-        }
-        if element == "script" {
-            in_script = true;
-            continue;
-        }
-        let link = false;
-        if element == "a" {
-            // 只匹配完整的查询参数，不能把会员 3140 当成 314。
-            let href = attr_value(tag, "href").split("#", 2)[0].split("?", 2);
-            link = href.len() == 2 && ("showuser=" + member) in href[1].split("&");
-        }
-        if !link && element != "title" && attr_value(tag, "id") != "profilename" { continue; }
-        let name = part[1];
-        let closed = false;
+        if element in ["script", "style"] { skip = element; continue; }
+        nodes.push([element, tag, part[1]]);
+    }
+
+    let fallback = "";
+    let title = "";
+    for i in 0..nodes.len() {
+        let element = nodes[i][0];
+        let tag = nodes[i][1];
+        let link = element == "a" && forum_member_link(profile_attr(tag, "href"), member);
+        let field = profile_attr(tag, "id") == "profilename";
+        if !link && element != "title" && !field { continue; }
+        // IP.Board 的 #profilename 首个子元素是名称，后面可能另有头衔。
+        // 同名的内层 div 必须配对，不能在遇到第一个 </div> 时截断名称。
+        let name = nodes[i][2];
+        name.trim();
+        let depth = 1;
+        let child = "";
+        let child_depth = 0;
+        let done = false;
         for j in (i + 1)..nodes.len() {
-            let inner = nodes[j].split(">", 2);
-            if inner.len() != 2 { break; }
-            let close_tag = inner[0].to_lower();
-            close_tag.trim();
-            if close_tag == "/" + element { closed = true; break; }
-            name += inner[1];
+            let inner = nodes[j][0];
+            if inner == element { depth += 1; }
+            if inner == "/" + element {
+                depth -= 1;
+                if depth == 0 { break; }
+            }
+            if done { continue; }
+            if field {
+                if child == "" {
+                    if name != "" { done = true; continue; }
+                    child = inner;
+                }
+                if inner == child { child_depth += 1; }
+                if inner == "/" + child {
+                    child_depth -= 1;
+                    if child_depth == 0 { done = true; continue; }
+                }
+            }
+            name += nodes[j][2];
         }
-        if !closed { continue; }
+        if depth != 0 { continue; }
         name.replace("&lt;", "<"); name.replace("&gt;", ">");
         name.replace("&quot;", "\""); name.replace("&#39;", "'");
-        name.replace("&#039;", "'"); name.replace("&amp;", "&");
+        name.replace("&#039;", "'"); name.replace("&nbsp;", " "); name.replace("&amp;", "&");
         name.trim();
         if name == "" { continue; }
         if link { return name.sub_string(0, 120); }
         if element == "title" {
-            // 验证页和登录页也有标题，不能把它们当成用户名。
             for suffix in [" - Viewing Profile - E-Hentai Forums", " - E-Hentai Forums"] {
                 if name.ends_with(suffix) {
                     let cand = name.sub_string(0, name.len() - suffix.len());
                     cand.trim();
-                    if cand != "" && !(cand.to_lower() in ["e-hentai forums", "log in", "viewing profile"]) {
+                    if cand != "" && !(cand.to_lower() in ["e-hentai forums", "log in", "viewing profile", "board message", "error"]) {
                         title = cand;
                         break;
                     }
@@ -217,8 +292,7 @@ fn profile_name(html, member) {
 // 绝不修改 forum 会话，也不向论坛发送 igneous 或其他站点偏好。
 fn forum_clearance(m) {
     if m.cookie != () && m.cookie != "" { return ""; }
-    let raw = "";
-    try { raw = https_session_cookie("forum", forum()); } catch { return ""; }
+    let raw = https_session_cookie("forum", forum());
     for part in raw.split(";") {
         let kv = part.split("=", 2);
         let k = kv[0]; k.trim();
@@ -231,15 +305,26 @@ fn forum_clearance(m) {
     ""
 }
 
-fn forum_body(url, cookie, proxy) {
-    let target = url;
+// 普通的 HTTP 403 并不一定是 Cloudflare。只有响应头或验证页特征明确才提示验证。
+fn challenged(r) {
+    if type_of(r.headers) == "map" && r.headers["cf-mitigated"] == "challenge" { return true; }
+    let body = (r.body ?? "").to_lower();
+    body.contains("cf_chl_opt") || body.contains("cf-challenge") || body.contains("challenge-form")
+        || body.contains("<title>just a moment...")
+}
+
+fn forum_body(member, cookie, proxy) {
+    let target = forum() + "?showuser=" + member;
     for hop in 0..3 {
         let r = https_request(with_proxy(#{
             url: target,
-            headers: #{ "User-Agent": "ASV-Hentai/1.6.4", Cookie: cookie }
+            headers: #{ "User-Agent": "ASV-Hentai/1.6.5", Cookie: cookie }
         }, proxy));
+        if r.status == 429 { check_status(r.status); }
+        if challenged(r) { throw "论坛要求 Cloudflare 验证，插件无法读取昵称。"; }
         if r.status in [301, 302, 303, 307, 308] {
-            if !r.redirect_url.starts_with("https://forums.e-hentai.org/") {
+            // 只跟随当前会员的同源资料页，不将登录字段带往其他来源或操作。
+            if !r.redirect_url.starts_with(forum() + "?") || !forum_member_link(r.redirect_url, member) {
                 throw "站点要求跳转，请在浏览器确认登录";
             }
             target = r.redirect_url;
@@ -257,23 +342,14 @@ fn profile(m) {
     let cookie = "ipb_member_id=" + c.ipb_member_id + "; ipb_pass_hash=" + c.ipb_pass_hash;
     let cf = forum_clearance(m);
     if cf != "" { cookie += "; cf_clearance=" + cf; }
-    // 只读、固定论坛地址，不自动挂载或更新宿主会话；Ex 和站点偏好不离开原站。
-    let name = "";
-    try {
-        let html = forum_body(forum() + "?showuser=" + c.ipb_member_id, cookie, m.proxy);
-        name = profile_name(html, c.ipb_member_id);
-    } catch {
-        // 论坛若被验证拦截，尝试从无验证的 E 站用户页回退读取。
-        try {
-            let net = #{ cookies: c, proxy: m.proxy };
-            let home_url = site(false) + "/home.php";
-            let html = page_body(request_options(home_url, "e-hentai.org", net));
-            name = profile_name(html, c.ipb_member_id);
-        } catch {
-            name = "";
-        }
-    }
-    if name.contains(c.ipb_pass_hash) || name.contains("ipb_member_id=") || name.contains("igneous=") {
+    // 不吞掉论坛的状态码或传输错误。主站回退由账号面板复用配额请求，避免重复 GET。
+    let html = forum_body(c.ipb_member_id, cookie, m.proxy);
+    if html == "" { throw "站点返回空页面，请检查登录状态和站点访问权限"; }
+    let name = profile_name(html, c.ipb_member_id);
+    let lower = name.to_lower();
+    if name.contains(c.ipb_pass_hash) || (cf != "" && name.contains(cf))
+        || lower.contains("ipb_") || lower.contains("igneous=") || lower.contains("cf_clearance=")
+        || lower.contains("apikey=") {
         name = "";
     }
     #{ member: c.ipb_member_id, name: name }
@@ -314,7 +390,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.6.4" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.6.5" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)
@@ -509,6 +585,13 @@ fn text_request(m, net) {
             opts = capture_favorites(opts, a.host, net.cookies);
         }
         let r = https_request(opts);
+        if a.path == "home.php" {
+            // 匿名访问实测为 302 到 bounce_login.php。只识别登录跳转，不放宽路由白名单。
+            if r.status in [301, 302, 303, 307, 308] && r.redirect_url.split("?", 2)[0] == base + "/bounce_login.php" {
+                throw "E-Hentai 要求重新登录，请更新会话后再检查";
+            }
+            if r.status != 429 && challenged(r) { throw "站点要求浏览器验证，请在系统浏览器中检查访问状态"; }
+        }
         if r.status in [301, 302, 303, 307, 308] {
             if m.form != () && hop == 0 && !(r.status in [302, 303]) { throw "站点要求重新提交，请刷新确认"; }
             if !r.redirect_url.starts_with(base + "/") || route(r.redirect_url).host != a.host {
@@ -1367,6 +1450,12 @@ fn handle(ctx) {
     if root == "" { throw "无法访问插件数据目录"; }
     if m.op == "status" { return reply(status(account(m))); }
     if m.op == "profile" { return reply(profile(m)); }
+    if m.op == "openProfile" {
+        let c = account(m);
+        if c.ipb_member_id == () { throw "请先登录"; }
+        // 用户主动打开系统浏览器。仅交付固定资料页地址，不含 Cookie 或回跳参数。
+        return [#{action: "open_url", url: forum() + "?showuser=" + c.ipb_member_id}, reply(true)];
+    }
     if m.op == "login" { return reply(login(m)); }
     if m.op == "web_login" {
         // 1.4.0 在脚本执行前给会话做快照。此处只能读，不能先 clear；否则

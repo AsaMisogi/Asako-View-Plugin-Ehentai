@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {JSDOM} from '../.work/node_modules/jsdom/lib/api.js';
 import {Site, parseGalleryURL, galleryURL} from '../site.js';
-import {errorReason, errorText} from '../errors.js';
+import {accountError, errorReason, errorText} from '../errors.js';
 import {setLanguage} from '../i18n.js';
 
 // 只用人工构造的页面检查解析及出站协议；不访问真实站点、账号或画廊。
@@ -39,6 +39,9 @@ test('界面错误随语言切换，协议判断和站点原文不变；既有�
     assert.match(errorText('HTTPS 请求失败，请检查地址、网络或证书'), lang === 'en' ? /certificate/ : /証明書/);
     assert.match(errorText(Error('Timeout')), lang === 'en' ? /timed out/ : /タイムアウト/);
     assert.equal(errorText(external), external);
+    assert.match(accountError('Runtime error: 论坛要求 Cloudflare 验证，插件无法读取昵称。 (line 1)'), /Cloudflare/);
+    assert.match(accountError('站点返回 HTTP 502'), /502/);
+    assert.doesNotMatch(accountError('ipb_pass_hash=fixture <title>private</title>'), /ipb_|fixture|private/);
     assert.ok(errorText('站点拒绝了操作：' + external).endsWith(external));
   }
   setLanguage('zh');
@@ -86,6 +89,44 @@ test('图片配额：无按钮、连续 strong、重置按钮变体、纯文字�
   await assert.rejects(site('<p>This page requires you to log on.</p>').quota(), /需要登录/);
   assert.equal(await quota('You are currently at 0 towards a limit of 0.'), null);
   assert.equal(await quota('<p><strong>3</strong><strong>6</strong></p>'), null);
+});
+// 参照 EhViewer HomeParser、JHenTai homePage2ImageLimit 及 EhSyringe 的 home.php 词条。
+// 保留普通 IP 页和受限 IP 页共有的解锁按钮、单个 GP 数字，以及页内其他统计。
+test('My Home：区分 IP 两种状态、账号用量、仅费用与明确无限制；绝不把 GP 当上限', async () => {
+  const home = (content) => site('<div class="stuffbox"><h2>Image Limits</h2><div class="homebox">' +
+    '<p>Due to widespread usage of bulk downloaders, high-resolution images can be limited.</p>' +
+    content + '</div><h2>EHTracker</h2><div class="homebox"><p><strong>7</strong> / <strong>10</strong></p></div></div>').quota();
+  const unlock = '<p>Alternatively, you can unlock a high-resolution quota for 24 hours by spending <strong>20,000</strong> GP.</p>' +
+    '<p>Note that for the latter, clearing your cookies will revert you to IP-based limits.</p>' +
+    '<form><p><input type="submit" value="Unlock Quota"></p></form>';
+  assert.deepEqual(await home('<p>You are currently using IP-based limits. No restrictions are currently in effect.</p>'+unlock), {state:'ip-normal'});
+  assert.deepEqual(await home('<p>Due to a high request rate, your IP is currently restricted to lower-resolution images.</p>'+unlock), {state:'ip-restricted'});
+  assert.deepEqual(await home('<p><strong>3</strong> days</p>'+unlock), {state:'ip'});
+  assert.deepEqual(await home('<p>Unlimited</p>'), {state:'unlimited'});
+  const cost = '<p>You can reset your image quota by spending <strong>15,000</strong> GP.</p>' +
+    '<form><p><input type="submit" value="Reset Quota"></p></form>';
+  assert.deepEqual(await home(cost), {state:'cost-only'});
+  assert.deepEqual(await home('<p>You are currently at <strong>0</strong><br> towards your account limit of <strong>5,000</strong>.</p>'+cost), {used:0,total:5000});
+  assert.deepEqual(await home('<p><strong>42</strong><br><strong>5,000</strong></p>'+cost), {used:42,total:5000});
+  assert.deepEqual(await site('<article>You are currently at <i>1&nbsp;230</i> towards a limit of <b>10&#8239;000</b>.</article>').quota(), {used:1230,total:10000});
+  assert.deepEqual(await site('<p>You are currently using IP-based limits. No restrictions are currently in effect.</p>').quota(), {state:'ip-normal'});
+  assert.equal(await home('<p>Unrecognized</p>'),null);
+  assert.deepEqual(await home('<p><strong>10</strong> / <strong>20,000</strong>GP</p><input value="Reset Quota">'), {state:'cost-only'});
+  assert.deepEqual(await site('<p>Unsupported</p>').quota(), {state:'missing'});
+  await assert.rejects(site('<title>Just a moment...</title>').quota(), /浏览器验证/);
+});
+
+test('同一 My Home 回复只取匹配会员的资料链接，排除站外、重号、登录字段及标题', async () => {
+  const link = (id, text, host='forums.e-hentai.org') => '<a href="https://'+host+'/index.php?showuser='+id+'">'+text+'</a>';
+  const html = '<title>错误名字</title>'+link('3140','其他会员')+link('314','外站','example.org')+
+    link('314&amp;showuser=34','重号')+link('314','ipb_pass_hash=private')+
+    '<p>You are currently at 6 towards your account limit of 50.</p>';
+  assert.deepEqual(await site(link('314','主站昵称')).accountHome('314'),{name:'主站昵称',quota:{state:'missing'}});
+  assert.deepEqual(await site(html).accountHome('314'),{name:'',quota:{used:6,total:50}});
+  const requests = [];
+  const service = new Site('ex',async (m)=>{requests.push(m);return html+link('314','<b>朝 &amp; 夕</b>')});
+  assert.deepEqual(await service.accountHome('314'),{name:'朝 & 夕',quota:{used:6,total:50}});
+  assert.deepEqual(requests,[{op:'text',url:eh+'/home.php'}]);
 });
 const compact = `
   <html><head><base href="https://not-eh.invalid"></head><body>
