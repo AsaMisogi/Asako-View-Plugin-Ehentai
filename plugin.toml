@@ -1,7 +1,7 @@
 api = 2
 id = "asako-ehentai"
 name = "ASV-Hentai"
-version = "1.6.2"
+version = "1.6.3"
 author = "朝禊ASOGI"
 description = "E-Hentai / ExHentai 漫画与画廊阅读器 · Gallery reader · ギャラリービューアー。中日英界面，支持网页登录、云端收藏、快捷搜索、分类与标签屏蔽、原生看图和离线下载。推荐 Asako View 1.6.0+。"
 context = "metadata"
