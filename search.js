@@ -208,8 +208,8 @@ export function editGalleryFilters(r, categories, apply) {
     h('div', 'range-row', row('页数', h('div', 'actions', min, '–', max)), row('最低评分', rating)),
     hint,
     h('div', 'range-row', row('跳到日期', seek), h('div', 'actions', ...checks(flags))),
-    h('div', 'override-row', h('h3', '', '本次忽略站点过滤'), ...checks(overrides)),
-    h('small', 'muted', '本地屏蔽规则仍然生效。')
+    h('div', 'override-row', h('h3', '', '忽略站点过滤'), ...checks(overrides)),
+    h('small', 'muted', '下次搜索会沿用这些条件。重置后再应用可清除条件，全局屏蔽不受影响。')
   );
   modal(
     r.feed === 'watched' ? '筛选关注更新' : '筛选画廊',

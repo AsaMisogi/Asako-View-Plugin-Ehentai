@@ -219,6 +219,30 @@ test('从详情收藏标签，重命名后仍以完整命名空间精确搜索�
   );
 });
 
+test('应用后重开仍保留搜索条件，不记住关键词；重置条件不会重置下载等其它设置', async (t) => {
+  const { tab, click, last, stored } = await open(t, false);
+  await click('筛选与分区');
+  await tab.locator('.category-picker').getByRole('button', { name: 'Manga' }).click({ button: 'right' });
+  await tab.getByLabel('画廊语言').selectOption('english');
+  await tab.getByPlaceholder('最少页数').fill('23');
+  await tab.getByPlaceholder('关键词或标签').fill('第一次');
+  await click('应用筛选');
+  await tab.waitForSelector('.tile');
+  assert.deepEqual(await stored('filters.home'), { exclude: 1019, language: 'english', minPages: 23 });
+  await tab.reload();
+  await tab.waitForSelector('.tile');
+  await tab.locator('#query').fill('第二次');
+  await tab.locator('#query').press('Enter');
+  const params = await last();
+  assert.equal(params.get('f_search'), '第二次 language:"english"');
+  assert.equal(params.get('f_spf'), '23');
+  assert.equal(params.get('f_cats'), '1019');
+  await click('重置筛选');
+  assert.equal((await last()).get('f_search'), '第二次');
+  assert.deepEqual(await stored('filters.home'), { exclude: 0 });
+  assert.equal((await stored('prefs')).history, false);
+});
+
 test('无关键词也可固定筛选，键盘从建议重放时不沿用当前分类', async (t) => {
   const { tab, click, stored } = await open(t);
   await click('筛选与分区');
@@ -226,7 +250,12 @@ test('无关键词也可固定筛选，键盘从建议重放时不沿用当前�
   await tab.getByLabel('画廊语言').selectOption('english');
   await click('应用筛选');
   await click('固定搜索');
-  assert.deepEqual((await stored('quick'))[0], { feed: 'home', query: '', exclude: 1019, language: 'english' });
+  assert.deepEqual((await stored('quick'))[0], {
+    feed: 'home',
+    query: '',
+    exclude: 1019,
+    language: 'english',
+  });
   await click('Non-H', '.cats');
   await tab.keyboard.press('/');
   await tab.locator('#query').press('ArrowDown');

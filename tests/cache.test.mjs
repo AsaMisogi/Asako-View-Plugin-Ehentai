@@ -33,6 +33,29 @@ async function mount(t) {
     window.item = { site: 'eh', gid: 123, token: 'abcdef1234', pages: 3 };
     window.base = 'https://ehgt.org/t/';
     window.calls = [];
+    window.sprite = (edge = 4) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = edge * 2;
+      const ctx = canvas.getContext('2d');
+      ['#f00', '#0f0', '#00f', '#fff'].forEach((color, i) => {
+        ctx.fillStyle = color;
+        ctx.fillRect((i % 2) * edge, Math.floor(i / 2) * edge, edge, edge);
+      });
+      const base64 = canvas.toDataURL('image/png').split(',')[1];
+      return { base64, size: atob(base64).length, mime: 'image/png' };
+    };
+    window.rows = () =>
+      new Promise((resolve, reject) => {
+        const open = indexedDB.open('shiori-thumbs');
+        open.onsuccess = () => {
+          const db = open.result;
+          const list = db.transaction('pages').objectStore('pages').index('used').getAll();
+          list.onsuccess = () => resolve(list.result.reverse());
+          list.onerror = () => reject(list.error);
+          db.close();
+        };
+        open.onerror = () => reject(open.error);
+      });
     window.asako = {
       active: true,
       async invoke(msg, opts) {
@@ -228,7 +251,7 @@ test('书目：共享目录，列表按筛选和账号隔离，过期、主动�
 test('同页阅读和下载只发一份请求，仍有进度；回看、换线、画质、清理与保留离线书', async (t) => {
   const tab = await mount(t);
   const result = await tab.evaluate(async () => {
-    const { Book, get, invoke, clearCache, patchBook, cachedMB, keyOf } = await import('/library.js');
+    const { Book, invoke, clearCache, patchBook, cachedMB, keyOf } = await import('/library.js');
     const data = { ...item, previews: [{ page: 1, url: 'https://e-hentai.org/s/abcd012345/123-1' }] };
     const start = Promise.withResolvers(),
       resume = Promise.withResolvers();
@@ -258,7 +281,7 @@ test('同页阅读和下载只发一份请求，仍有进度；回看、换线�
     const initial = calls.map((m) => m.op);
     await new Book(data, true).load(1);
     await new Book(data).load(1, { retry: true });
-    const lru = get('lru').map((r) => r.original);
+    const lru = (await rows()).map((r) => r.original);
     const saved = { ...item, gid: 124 };
     patchBook(saved, { job: { done: 1, original: false } });
     await clearCache();
@@ -279,7 +302,7 @@ test('同页阅读和下载只发一份请求，仍有进度；回看、换线�
   assert.deepEqual(result, [
     'AbortError',
     [9],
-    ['chunk', 'download', 'chunk'],
+    ['download', 'chunk'],
     [false, true],
     ['eh-124-abcdef1234'],
     0,
@@ -296,32 +319,33 @@ test('同页阅读和下载只发一份请求，仍有进度；回看、换线�
 test('正文：按访问时间淘汰，其他标签刚加入的下载不会被排队中的清理删除', async (t) => {
   const tab = await mount(t);
   const result = await tab.evaluate(async () => {
-    const { Book, get, put, configure, trimCache, patchBook, untrack } = await import('/library.js');
+    const { Book, configure, trimCache, patchBook, untrack } = await import('/library.js');
     const book = new Book(item);
     window.reply = (msg) => (msg.op === 'chunk' ? sample : true);
     for (const page of [1, 2, 1, 3]) await book.load(page);
     configure({ cacheMB: 24 / 1048576 });
     await trimCache();
-    const order = get('lru').map((v) => v.page);
-    // 模拟另一标签已经删除该书页的磁盘记录，本标签的热缓存不能把文件“变回来”。
-    put('lru', get('lru').slice(0, 1));
+    const order = (await rows()).map((v) => v.page);
+    // 模拟另一标签已经移除了本书的索引，本标签的热缓存不能把文件“变回来”。
+    await untrack(item);
     await book.load(1);
+    await book.load(3);
     asako.active = false;
     configure({ cacheMB: 12 / 1048576 });
     const clearing = trimCache();
     patchBook(item, { job: { done: 1, original: false } });
-    untrack(item);
+    await untrack(item);
     asako.active = true;
     dispatchEvent(new Event('asako:active'));
     await clearing;
     return [
       order,
-      get('lru'),
+      await rows(),
       calls.filter((m) => m.op === 'chunk').map((m) => m.page),
       calls.filter((m) => m.op === 'evict').flatMap((m) => m.items.map((i) => i.page)),
     ];
   });
-  assert.deepEqual(result, [[3, 1], [], [1, 2, 3, 1], [2]]);
+  assert.deepEqual(result, [[3, 1], [], [1, 2, 3, 1, 3], [2]]);
 });
 
 test('切号中止读取，旧账号的迟到响应不污染新列表；禁用数据库也可复用封面', async (t) => {
@@ -357,4 +381,307 @@ test('切号中止读取，旧账号的迟到响应不污染新列表；禁用�
     return [await old, now.items[0].title, after.items[0].title, calls.map((m) => m.op)];
   });
   assert.deepEqual(result, ['AbortError', '2', '2', ['text', 'text', 'thumb']]);
+});
+
+test('同一张拼图逐格取像素，跨目录跳页只补一次索引，不请求正文', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { api, Book, previewBlob } = await import('/library.js');
+    const positions = ['0 0', '-4px 0', '0 -4px', '-4px -4px'];
+    window.reply = (m) => {
+      if (m.op === 'thumb') return sprite();
+      if (m.op !== 'text') throw Error('不应该加载整页');
+      const start = Number(new URL(m.url).searchParams.get('p')) * 2;
+      return (
+        '<h1 id="gn">四格</h1><p class="gpc">Showing 2 of 4 images</p><div id="gdt">' +
+        [start, start + 1]
+          .map(
+            (n) =>
+              '<a href="/s/abcdefghij/123-' +
+              (n + 1) +
+              '"><div style="width:4px;height:4px;background:url(' +
+              base +
+              'sprite) ' +
+              positions[n] +
+              ' no-repeat"></div></a>'
+          )
+          .join('') +
+        '</div>'
+      );
+    };
+    const detail = await api('eh').detail(item);
+    const book = new Book(detail);
+    const blobs = await Promise.all([
+      previewBlob(detail.previews[0]),
+      book.preview(2),
+      book.preview(3),
+      book.preview(4),
+      previewBlob({ thumb: base + 'sprite', offset: -2, width: 2, height: 2, sheetWidth: 4, sheetHeight: 4 }),
+    ]);
+    const pixels = await Promise.all(
+      blobs.map(async (b) => {
+        const image = await createImageBitmap(b);
+        const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        const data = [image.width, image.height, ...ctx.getImageData(1, 1, 1, 1).data];
+        image.close();
+        return data;
+      })
+    );
+    const reused = (await new Book(detail).preview(4)) === blobs[3];
+    return [pixels, reused, calls.map((m) => m.op).sort()];
+  });
+  assert.deepEqual(result, [
+    [
+      [4, 4, 255, 0, 0, 255],
+      [4, 4, 0, 255, 0, 255],
+      [4, 4, 0, 0, 255, 255],
+      [4, 4, 255, 255, 255, 255],
+      [4, 4, 0, 255, 0, 255],
+    ],
+    true,
+    ['text', 'text', 'thumb'],
+  ]);
+});
+
+test('已下载作品从本机生成小图，缺页不联网；原生离线打开不附会话、代理或归属 ID', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { Book, patchBook, configure, sessionCookie } = await import('/library.js');
+    sessionCookie('ipb_member_id=7; ipb_pass_hash=fake', '7');
+    configure({ proxy: 'direct' });
+    patchBook(item, { job: { done: 3, original: false } });
+    const book = new Book(item);
+    window.reply = (m) => {
+      if (m.op === 'chunk') return m.page === 2 ? sprite(300) : null;
+      if (m.op === 'gallery') throw Error('本地缺页');
+      throw Error('不允许发出网络请求');
+    };
+    const image = await createImageBitmap(await book.preview(2));
+    await new Book(item).preview(2);
+    const missing = await book.preview(1);
+    const failed = await book.native(2, undefined, 'all', '0'.repeat(32)).catch((e) => e.message);
+    return [[image.width, image.height], missing, failed, calls.map((m) => m.op), calls.at(-1)];
+  });
+  assert.deepEqual(result, [
+    [240, 240],
+    null,
+    '本地缺页',
+    ['chunk', 'chunk', 'gallery'],
+    {
+      op: 'gallery',
+      prefix: 'eh-123-abcdef1234',
+      original: false,
+      offline: true,
+      urls: [],
+      start: 1,
+      page: 2,
+      count: 3,
+      title: '画廊 123',
+    },
+  ]);
+});
+
+test('进度：在途预读提升、晚加入的订阅收到最新进度，分段计数不会出现负速度', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { Book, prefs } = await import('/library.js');
+    const book = new Book({
+      ...item,
+      previews: [{ page: 1, url: 'https://e-hentai.org/s/abcdefghij/123-1' }],
+    });
+    const gate = Promise.withResolvers(),
+      arrived = Promise.withResolvers();
+    let cached = false;
+    window.reply = async (m, { onProgress }) => {
+      if (m.op === 'chunk') return cached ? sample : null;
+      onProgress({ received: 100, total: null });
+      arrived.resolve();
+      await gate.promise;
+      onProgress({ received: 260, total: 300 });
+      onProgress({ received: 4, total: 12 });
+      onProgress({ received: 12, total: 12 });
+      cached = true;
+      return { size: 12 };
+    };
+    const pre = [],
+      current = [],
+      task = [];
+    let background = true;
+    const first = book.load(1, {
+      prefetch: true,
+      priority: () => (background ? 3 : 0),
+      onProgress: (p) => pre.push(p),
+    });
+    await arrived.promise;
+    background = false;
+    const second = book.load(1, { onProgress: (p) => current.push(p) });
+    const third = book.download(1, undefined, false, 2, (p) => task.push(p));
+    gate.resolve();
+    await Promise.all([first, second, third]);
+    return [
+      prefs.preload,
+      calls.map((m) => m.op),
+      ...[pre, current, task].map((group) =>
+        group.map((p) => [p.received, p.total, Number.isFinite(p.speed) && p.speed > 0])
+      ),
+    ];
+  });
+  const expected = [
+    [100, 0, true],
+    [260, 300, true],
+    [4, 12, true],
+    [12, 12, true],
+  ];
+  assert.deepEqual(result, [5, ['download', 'chunk'], expected, expected, expected]);
+});
+
+test('双路整本下载：有上限，暂停同时取消，重启先扫描，已完成页不重下', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { Downloads, record } = await import('/library.js');
+    const data = {
+      ...item,
+      pages: 5,
+      previews: Array.from({ length: 5 }, (_, i) => ({
+        page: i + 1,
+        url: 'https://e-hentai.org/s/abcdefghij/123-' + (i + 1),
+      })),
+    };
+    let active = 0,
+      peak = 0,
+      stopped = 0,
+      pause = true;
+    const blocked = Promise.withResolvers(),
+      idle = Promise.withResolvers(),
+      complete = Promise.withResolvers();
+    const tasks = new Downloads(() => {
+      if (!tasks.active && !tasks.queue.length) (pause ? idle : complete).resolve();
+    });
+    window.reply = async (m, { signal, onProgress }) => {
+      if (m.op === 'scan') return pause ? [1] : [1, 2];
+      peak = Math.max(peak, ++active);
+      onProgress({ received: 5, total: 10 });
+      if (pause) {
+        if (active === 2) blocked.resolve();
+        await new Promise((resolve, reject) =>
+          signal.addEventListener(
+            'abort',
+            () => {
+              --active;
+              ++stopped;
+              reject(signal.reason);
+            },
+            { once: true }
+          )
+        );
+      }
+      --active;
+      return { size: 10 };
+    };
+    tasks.add(data);
+    await blocked.promise;
+    const { received, total, speed } = tasks.active.progress;
+    tasks.pause(data);
+    await idle.promise;
+    pause = false;
+    tasks.add(data);
+    await complete.promise;
+    return [
+      peak,
+      stopped,
+      received,
+      total,
+      speed > 0,
+      record(item).job.done,
+      calls.filter((m) => m.op === 'download').map((m) => m.page),
+    ];
+  });
+  assert.deepEqual(result, [2, 2, 10, 20, true, 5, [2, 3, 3, 4, 5]]);
+});
+
+test('旧索引原子迁移，超过 4 GB 仍按字节计数；书页索引不再挤占 localStorage', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { get, put, pageUsage, Book, keyOf, trimCache, configure } = await import('/library.js');
+    const prefix = keyOf(item);
+    const old = Array.from({ length: 96 }, (_, i) => ({
+      prefix,
+      original: false,
+      page: i + 1,
+      size: 64 * 1048576,
+    }));
+    put('lru', old);
+    put('search', ['旅行']);
+    const saved = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.endsWith('.lru')) throw new DOMException('quota', 'QuotaExceededError');
+      saved.call(this, key, value);
+    };
+    const before = await pageUsage();
+    const stale = get('lru', null);
+    configure({ cacheMB: 65536, coverMB: 4096 });
+    await new Book(item).load(1);
+    const read = await pageUsage();
+    configure({ cacheMB: 4096 });
+    await trimCache();
+    const evicted = calls.filter((m) => m.op === 'evict').flatMap((m) => m.items.map((row) => row.page));
+    return [before, stale, read, await pageUsage(), get('search'), evicted];
+  });
+  assert.deepEqual(result, [
+    { count: 96, bytes: 96 * 64 * 1048576 },
+    null,
+    { count: 96, bytes: 95 * 64 * 1048576 + 12 },
+    { count: 64, bytes: 63 * 64 * 1048576 + 12 },
+    ['旅行'],
+    Array.from({ length: 32 }, (_, i) => 96 - i),
+  ]);
+});
+
+test('从 v2 保留旧封面、取消 4096 张限制；重开后按正文索引缩图，不重复联网', async (t) => {
+  const tab = await mount(t);
+  const usage = await tab.evaluate(async () => {
+    await new Promise((resolve, reject) => {
+      const open = indexedDB.open('shiori-thumbs', 2);
+      open.onupgradeneeded = () => {
+        const cache = open.result.createObjectStore('cache');
+        const access = open.result.createObjectStore('access');
+        access.createIndex('time', 'time');
+        const blob = new Blob([atob(sample.base64)]);
+        for (let i = 0; i < 4096; i++) {
+          cache.put({ blob }, base + i);
+          access.put({ size: blob.size, time: i }, base + i);
+        }
+        access.put({ count: 4096, bytes: 4096 * blob.size }, 'total');
+      };
+      open.onsuccess = () => {
+        open.result.close();
+        resolve();
+      };
+      open.onerror = () => reject(open.error);
+    });
+    const { Book, configure, thumb, coverUsage } = await import('/library.js');
+    configure({ coverMB: 4096 });
+    await thumb(base + '0');
+    await thumb(base + '4096');
+    const data = sprite(300);
+    window.reply = () => data;
+    await new Book({ ...item, previews: [{ page: 1, url: 'https://e-hentai.org/s/abcdefghij/123-1' }] }).load(
+      1
+    );
+    return [await coverUsage(), calls.map((m) => m.op)];
+  });
+  assert.deepEqual(usage, [{ count: 4097, bytes: 4097 * 12 }, ['thumb', 'download', 'chunk']]);
+  await tab.reload();
+  const result = await tab.evaluate(async () => {
+    const { Book } = await import('/library.js');
+    const book = new Book({
+      ...item,
+      previews: [{ page: 1, url: 'https://e-hentai.org/s/abcdefghij/123-1', thumb: base + '1' }],
+    });
+    window.reply = () => sprite(300);
+    const image = await createImageBitmap(await book.preview(1));
+    return [image.width, image.height, calls.map((m) => m.op)];
+  });
+  assert.deepEqual(result, [240, 240, ['chunk']]);
 });

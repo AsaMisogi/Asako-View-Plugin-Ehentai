@@ -338,6 +338,12 @@ textarea {
 .rule-tabs .btn { padding-inline: 9px; }
 .rule-panel .rule-editor { height: clamp(110px, 28vh, 270px); line-height: 1.75; }
 .rule-panel p { margin: 0; line-height: 1.6; }
+.blocked-categories:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 16px;
+  margin-block: 12px;
+}
 .rail-items {
   overflow: auto;
   flex: 1;
@@ -684,9 +690,67 @@ textarea {
 .list .pages {
   font-size: 11px;
 }
-.pager {
+/* 收藏升序会把下一批卡片插到列表上方，不能让浏览器一直把读者锚在
+   末尾；否则一次滚到底就可能自动抓完所有收藏页。 */
+#page:has(.favorite-sort) {
+  overflow-anchor: none;
+}
+.stream-end {
+  display: flex;
+  align-items: center;
   justify-content: center;
-  margin: 38px 0 8px;
+  min-height: 48px;
+  gap: 8px;
+  font-size: 13px;
+  margin-top: 18px;
+}
+.stream-end > .loading,
+.tab-body .stream-end > .loading {
+  min-height: 0;
+  padding: 0;
+  flex-direction: row;
+}
+.stream-end .spinner {
+  width: 15px;
+  height: 15px;
+}
+.thumb-retry {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px;
+  font-size: 13px;
+  background: var(--surface);
+  color: var(--accent);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.download-location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  width: 100%;
+  gap: 6px 16px;
+}
+.download-location small {
+  flex-basis: 100%;
+  line-height: 1.6;
+}
+.folder-path {
+  flex: 1 1 210px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.download-location .actions {
+  gap: 5px;
+}
+.tools .download-location {
+  padding: 13px 16px;
+  background: var(--panel);
+  border-radius: 10px;
 }
 .ghost {
   pointer-events: none;

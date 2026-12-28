@@ -30,9 +30,9 @@ async function boot(t, opts = {}) {
   })
   await tab.goto('https://reader.invalid/index.html')
   await tab.addStyleTag({content:theme})
-  await tab.evaluate(async ({start=1, pages=23, settings={}, fail, slow}) => {
+  await tab.evaluate(async ({start=1, pages=23, settings={}, fail, slow, timeout}) => {
     const {openReader} = await import('./reader.js')
-    const calls = window.calls = {pages:[], loads:[], marks:[], opts:[], cancelled:[], urls:0}
+    const calls = window.calls = {pages:[], loads:[], previews:[], marks:[], opts:[], cancelled:[], urls:0}
     const create = URL.createObjectURL, revoke = URL.revokeObjectURL
     URL.createObjectURL = blob => { calls.urls++; return create(blob) }
     URL.revokeObjectURL = url => { calls.urls--; return revoke(url) }
@@ -49,9 +49,36 @@ async function boot(t, opts = {}) {
         return true
       },
       native:n => calls.native = n, close:() => stopReading(),
-      load:async (n, {signal, retry, prefetch}) => {
+      preview:async (n, {signal}) => {
+        calls.previews.push(n)
+        signal.throwIfAborted()
+        if (n === 5) return null
+        const canvas = document.createElement('canvas')
+        canvas.width=96
+        canvas.height=128
+        const c=canvas.getContext('2d')
+        c.fillStyle=['#e9d5b0','#adcdd4','#e4bcaa','#a6d5ca'][n%4]
+        c.fillRect(0,0,96,128)
+        c.fillStyle='#fffbef'
+        c.beginPath()
+        c.arc(25 + n%7*6,44,17,0,Math.PI*2)
+        c.fill()
+        for (let j=0;j<3;j++){
+          c.fillStyle=['#71998d','#32746f','#214653'][j]
+          c.beginPath()
+          c.moveTo(0,128)
+          for(let i=0;i<=96;i++) c.lineTo(i,73+j*19+10*Math.sin(i/20+n+j*2))
+          c.lineTo(96,128)
+          c.fill()
+        }
+        return new Promise(resolve => canvas.toBlob(resolve))
+      },
+      load:async (n, {signal, retry, prefetch, onProgress}) => {
         calls.loads.push({n, retry, prefetch})
-        if (slow === n) await new Promise((resolve, reject) => {
+        if (timeout === n && !retry) throw Error('timeout')
+        if (slow === n && !retry) await new Promise((resolve, reject) => {
+          window.finishLoading = resolve
+          window.report = onProgress
           signal.addEventListener('abort', () => { calls.cancelled.push(n); reject(signal.reason) })
         })
         if (fail === n && !retry) throw Error('加载出错 <button>假按钮</button>')
@@ -95,9 +122,9 @@ const call = (tab, id) => tab.click(`[data-r="${id}"]`)
 test('封面、双页、右翻、页码、书签和原生交接使用同一真实页码', async t => {
   const p = await boot(t, {settings:{layout:'double', rtl:true}})
   await showing(p,1)
-  await p.waitForFunction(() => calls.loads.length === 3)
+  await p.waitForFunction(() => calls.loads.length === 6)
   assert.equal(await p.locator('.er-page').count(), 1)
-  assert.deepEqual(await p.evaluate(() => calls.loads.map(x => x.prefetch)), [false,true,true])
+  assert.deepEqual(await p.evaluate(() => calls.loads.map(x => x.prefetch)), [false,true,true,true,true,true])
   await p.keyboard.press('ArrowLeft')
   await showing(p,2)
   await showing(p,3)
@@ -217,4 +244,97 @@ test('主动开启的自动模式在翻页失败时停下，亮度随设置保�
   await p.waitForSelector('.er-error')
   assert.equal(await p.locator('[data-r="auto"]').getAttribute('aria-pressed'), 'false')
   assert.deepEqual(await p.evaluate(() => calls.pages), [1,2])
+})
+
+test('普通滚轮高速连续翻页、合包与换向，待解码时保留完整上帧', async t => {
+  const p = await boot(t, {pages:100,slow:7,settings:{preload:0}})
+  await showing(p,1)
+  await p.evaluate(() => {
+    const el=document.querySelector('.er-screen')
+    for(const deltaY of [120,120,120,-120,120,360]) el.dispatchEvent(new WheelEvent('wheel',{deltaY}))
+  })
+  assert.deepEqual(await p.evaluate(() => calls.pages), [1,2,3,4,3,4,7])
+  assert.equal(await p.locator('.er-hold [data-previous="1"] img').isVisible(), true)
+  await p.evaluate(() => report({received:1048576, total:0, speed:524288}))
+  assert.match(await p.locator('.er-loading small').textContent(), /1\.00 MB.*512\.0 KB\/s/)
+  assert.equal(await p.locator('.er-loading strong').textContent(), '')
+  assert.equal(await p.locator('.er-loading progress').getAttribute('value'), null)
+  await p.evaluate(() => report({received:2097152, total:8388608, speed:1572864}))
+  assert.match(await p.locator('.er-loading').textContent(), /第 7 页.*25%.*2\.00 \/ 8\.00 MB.*1\.50 MB\/s/)
+  await shot(p,'loading')
+  await p.evaluate(() => finishLoading())
+  await showing(p,7)
+  assert.equal(await p.locator('.er-hold img').count(), 0)
+  assert.equal(await p.locator('.er-stage img').evaluate(n=>getComputedStyle(n).opacity), '1')
+  await p.keyboard.press('2')
+  await showing(p,6)
+  await p.mouse.move(425,310)
+  await p.mouse.wheel(0,120)
+  await p.mouse.wheel(0,120)
+  await showing(p,10)
+  await showing(p,11)
+})
+
+test('缩略图预览按真实轨道落点显示，万页底栏虚拟化、跟随与关闭回收', async t => {
+  const p = await boot(t, {pages:10000,start:5000,settings:{preload:0}})
+  await showing(p,5000)
+  await call(p,'thumbStrip')
+  await p.waitForSelector('.er-film button img')
+  assert.ok(await p.locator('.er-film button').count() <= 20)
+  assert.equal(await p.locator('.er-film button[aria-current="page"]').textContent(),'5000')
+  const bar = await p.locator('.er-track').boundingBox()
+  await p.mouse.move(bar.x+bar.width-6,bar.y+9)
+  await p.waitForSelector('.er-peek img')
+  assert.equal(await p.locator('.er-peek span').textContent(),'10000 / 10000')
+  assert.deepEqual(await p.evaluate(() => calls.loads.map(c=>c.n)), [5000])
+  assert.ok(await p.evaluate(() => calls.previews.includes(10000)))
+  await shot(p, 'rail')
+  await p.mouse.move(350,bar.y-48)
+  await p.mouse.wheel(0,870)
+  await p.waitForFunction(() => !document.querySelector('.er-film [data-jump="5000"]'))
+  const btn = p.locator('.er-film button').nth(5)
+  const chosen = Number(await btn.textContent())
+  await btn.click()
+  await showing(p,chosen)
+  await p.setViewportSize({width:340,height:720})
+  await p.waitForSelector('.er-film button[aria-current="page"]')
+  assert.ok(await p.locator('.er-film button').count() <= 10)
+  await shot(p,'rail-narrow')
+  assert.deepEqual(await p.evaluate(() => calls.opts[0]),{thumbStrip:true})
+  await p.keyboard.press('t')
+  assert.deepEqual(await p.evaluate(() => calls.opts.at(-1)),{thumbStrip:false})
+  await p.keyboard.press('Escape')
+  assert.equal(await p.evaluate(() => calls.urls),0)
+})
+
+test('右翻悬停镜像页码；缺失缩略图不请求正图；超时可重试', async t => {
+  const p = await boot(t,{pages:5,timeout:1,settings:{rtl:true,preload:0}})
+  await p.waitForSelector('.er-error')
+  assert.match(await p.locator('.er-error').textContent(), /超时/)
+  await call(p,'retry')
+  await showing(p,1)
+  const bar = await p.locator('.er-track').boundingBox()
+  await p.mouse.move(bar.x+6,bar.y+9)
+  await p.waitForFunction(() => calls.previews.includes(5))
+  assert.equal(await p.locator('.er-peek span').textContent(),'5 / 5')
+  assert.equal(await p.locator('.er-peek img').count(), 0)
+  assert.deepEqual(await p.evaluate(() => calls.loads.map(x=>x.n)), [1,1])
+})
+
+test('预读上限 30 页，只预热附近一组；条漫滚轮反向刹停', async t => {
+  const p = await boot(t,{pages:100, settings:{layout:'strip',preload:30}})
+  await showing(p,1)
+  await p.waitForFunction(() => calls.loads.length===31)
+  assert.ok(await p.evaluate(() => calls.urls <= 2))
+  await p.mouse.move(470,285)
+  await p.mouse.wheel(0,120)
+  await p.waitForTimeout(450)
+  const top = () => p.locator('.er-screen').evaluate(el=>el.scrollTop)
+  assert.ok(Math.abs((await top()) - 96) <= 1)
+  await p.evaluate(() => {
+    const el = document.querySelector('.er-screen')
+    for (const deltaY of [120,-120]) el.dispatchEvent(new WheelEvent('wheel',{deltaY,cancelable:true}))
+  })
+  await p.waitForTimeout(450)
+  assert.ok(await top() <= 1)
 })

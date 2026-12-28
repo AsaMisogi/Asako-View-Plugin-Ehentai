@@ -267,8 +267,7 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
           : '本机暂无这些画廊的阅读记录，保留站点顺序',
       );
     if (info.length) scope.append(h('span', '', info.join(' · ')));
-    if (canLoad && data.pagesLoaded >= maxPages) scope.append('合并已达 ' + maxPages + ' 页，请用翻页继续');
-    else if (canLoad && localOrder) {
+    if (canLoad && localOrder && (data.pagesLoaded || 1) < maxPages) {
       const limit = Math.min(batchSize, maxPages - (data.pagesLoaded || 1));
       scope.append(
         btn(
@@ -283,4 +282,7 @@ export function favoriteTools(r, tools, { go, draw, stack, signal, reorder }) {
       scope.append(btn('按发布日期重新分页', 'cloud', () => requestOrder('posted'), 'link'));
   }
   reflect();
+  return () => {
+    if (!pending) reflect();
+  };
 }

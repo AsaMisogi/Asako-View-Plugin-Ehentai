@@ -181,7 +181,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.4.1" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.5.0" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)
@@ -801,6 +801,181 @@ fn resolve_native(ctx) {
     }
 }
 
+// ---------------- 下载位置与本地副本 ----------------
+//
+// 缓存、断点续传和 SharedBuffer 都依赖宿主私有目录。自选文件夹保存独立副本，
+// 不改变原件位置，也不把外部文件纳入清缓存、移除下载或删除插件数据的范围。
+// 视图只传书目编号、画质、页数与标题；目录只能来自系统选择框或脚本自己的记录。
+fn local_path(s) {
+    // Windows 的 canonicalize 会给本地绝对路径加上长路径前缀。
+    if s.starts_with("\\\\?\\") { s = s.sub_string(4); }
+    if s.len() < 3 || !allowed(s.sub_string(0, 1).to_lower(), "abcdefghijklmnopqrstuvwxyz", 1)
+        || s.sub_string(1, 2) != ":\\" { throw "请选择本机磁盘中的文件夹"; }
+    for part in s.sub_string(3).split("\\") {
+        if part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ")
+            || part.contains(":") || part.contains("/") || part.contains("\"")
+            || part.contains("\n") || part.contains("\r") || part.contains("*") || part.contains("?") {
+            throw "文件夹路径无效，请重新选择";
+        }
+    }
+    s
+}
+
+fn download_dir(root) {
+    let file = path_join(root, "download-dir.txt");
+    let path = if fs_exists(file) { fs_read(file) } else { "" };
+    if path != "" { return #{path: local_path(path), custom: true}; }
+    #{path: local_path(path_join(root, "pages")), custom: false}
+}
+
+fn book_dir(folder) {
+    // 某本书的实际导出目录不随“下一本下载到哪里”的设置改变。
+    let file = path_join(folder, "export-dir.txt");
+    if fs_exists(file) {
+        let path = local_path(fs_read(file));
+        if fs_exists(path) { return #{path: path, custom: true}; }
+    }
+    #{path: local_path(folder), custom: false}
+}
+
+fn reveal_dir(dir) {
+    if !fs_exists(dir.path) { throw "文件夹不存在，请先下载或重新选择位置"; }
+    // 只许打开文件夹。即使旧目录被替换为可执行文件也不能交给资源管理器。
+    try { fs_list(dir.path); } catch { throw "无法访问下载文件夹"; }
+    let explorer = path_join(local_path(env_get("SystemRoot")), "explorer.exe");
+    let result = exec(explorer, [dir.path]);
+    // 由已有的资源管理器实例接管时，explorer.exe 也可能返回 1。
+    if !result.success && result.code != 1 { throw "无法启动资源管理器，请复制路径后手动打开"; }
+    dir
+}
+
+// 宿主暂无选目录与二进制复制动作，只在用户明确要求时调用 Windows 自带组件。
+// -Command 后的参数也会被 PowerShell 解析；故不拼入路径/标题，不传未编码 JSON。
+// 末尾实参按 Unicode 码点序列化，只可能含 u、数字和下划线，解码后仅作数据使用。
+fn windows_folders(request) {
+    let arg = "u";
+    for c in json_stringify(request).to_chars() { arg += c.to_int().to_string() + "_"; }
+    if arg.len() > 20000 { throw "目录过长，请选择更短的本机路径"; }
+    let exe = path_join(local_path(env_get("SystemRoot")), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    let command = #"& { param([string]$raw)
+        $ErrorActionPreference = 'Stop'
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $text = -join ($raw.Substring(1).TrimEnd('_').Split('_') | ForEach-Object { [char]::ConvertFromUtf32([int]$_) })
+        $data = ConvertFrom-Json -InputObject $text
+
+        function Check-Directory([string] $path) {
+            $folder = [IO.DirectoryInfo]::new($path)
+            if ($folder.FullName -notmatch '^[a-z]:\\' -or !($folder.Exists) -or
+                [IO.DriveInfo]::new($folder.Root.Name).DriveType -notin @('Fixed','Removable')) { exit 12 }
+            while ($null -ne $folder) {
+                if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 12 }
+                $folder = $folder.Parent
+            }
+        }
+        if ($data.choose) {
+            Add-Type -AssemblyName System.Windows.Forms
+            [Windows.Forms.Application]::EnableVisualStyles()
+            $dialog = [Windows.Forms.FolderBrowserDialog]::new()
+            $dialog.Description = '选择 ASV-Hentai 的下载文件夹。每本书保存到独立子目录。'
+            $dialog.ShowNewFolderButton = $true
+            if ([IO.Directory]::Exists($data.path)) { $dialog.SelectedPath = $data.path }
+            $owner = [Windows.Forms.Form]::new()
+            $owner.ShowInTaskbar = $false
+            $owner.Opacity = 0
+            $owner.TopMost = $true
+            try {
+                $owner.Show()
+                if ($dialog.ShowDialog($owner) -ne [Windows.Forms.DialogResult]::OK) { return }
+                $dest = $dialog.SelectedPath
+            } finally { $dialog.Dispose(); $owner.Dispose() }
+        } else {
+            $dest = $data.path
+        }
+        Check-Directory $dest
+        $dest = [IO.Path]::GetFullPath($dest)
+        $private = [IO.Path]::GetFullPath($data.root).TrimEnd('\') + '\'
+        if (($dest.TrimEnd('\') + '\').StartsWith($private,[StringComparison]::OrdinalIgnoreCase)) { exit 13 }
+        if ($data.choose) { [Console]::Write($dest); return }
+
+        # 只从插件的指定书目目录读正规图像，跳过链接、无关文件以及同页的备用槽。
+        Check-Directory $data.source
+        $files = @{}
+        foreach ($file in [IO.DirectoryInfo]::new($data.source).GetFiles()) {
+            if ($file.Name -cnotmatch '^([1-9][0-9]{0,4})(\.r)?\.(jpg|png|webp|gif)$') { continue }
+            $page = [int]$Matches[1]
+            if ($page -gt $data.count -or ($Matches[2] -and $files[$page])) { continue }
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 14 }
+            $stream = $file.OpenRead()
+            try {
+                $header = [byte[]]::new(12)
+                if ($stream.Read($header, 0, 12) -ne 12) { continue }
+                $magic = [Convert]::ToBase64String($header)
+            } finally { $stream.Dispose() }
+            $ext = switch -CaseSensitive -Regex ($magic) {
+                '^/9j/' { 'jpg' }
+                '^iVBORw0KGgo' { 'png' }
+                '^R0lGOD[ld]h' { 'gif' }
+                '^UklGR.{6}XRUJQ' { 'webp' }
+            }
+            if ($ext) { $files[$page] = @($file.FullName, ('{0:D5}.{1}' -f $page, $ext)) }
+        }
+        if ($files.Count -ne $data.count) { exit 14 }
+
+        # 标题只用作一个子目录名，无效字符替换，不把链接令牌写进导出路径。
+        $title = ($data.title -replace '[\\/:*?"<>|\p{Cc}\p{Cf}]',' ').Trim().TrimEnd('.')
+        $name = ($title + ' [' + $data.tag + ']').Trim()
+        $target = [IO.Path]::Combine($dest, $name)
+        for ($n = 2; [IO.Directory]::Exists($target) -or [IO.File]::Exists($target); $n++) {
+            $target = [IO.Path]::Combine($dest, ($name + ' (' + $n + ')'))
+        }
+        if ($target.Length -gt 235) { exit 15 }
+        # 先放在同一根目录内的独立暂存目录中。只有整本复制完才改名，永不覆盖或删除用户文件。
+        $tmp = [IO.Path]::Combine($dest, ('ASV-Hentai-partial-' + [Guid]::NewGuid().ToString('N')))
+        [void][IO.Directory]::CreateDirectory($tmp)
+        Check-Directory $tmp
+        for ($n = 1; $n -le $data.count; $n++) {
+            [IO.File]::Copy($files[$n][0], [IO.Path]::Combine($tmp, $files[$n][1]), $false)
+        }
+        [IO.Directory]::Move($tmp, $target)
+        [Console]::Write($target)
+    }"#;
+    let result = exec(exe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle",
+        "Hidden", "-Command", command, arg]);
+    if result.code == 12 { throw "请选择本机磁盘或移动硬盘中的普通文件夹，不支持网络路径或目录链接"; }
+    if result.code == 13 { throw "请选择插件私有数据目录以外的位置"; }
+    if result.code == 14 { throw "本机图片不完整，请补全下载后再导出"; }
+    if result.code == 15 { throw "导出路径过长，请选择更短的目录"; }
+    if !result.success || result.stdout_truncated { throw "无法完成文件夹操作，请检查写入权限、磁盘空间和 Windows PowerShell 可用性"; }
+    if result.stdout == "" { return (); }
+    local_path(result.stdout)
+}
+
+fn choose_download_dir(root, reset) {
+    let path = "";
+    if !reset {
+        path = windows_folders(#{choose: true, root: local_path(root), path: download_dir(root).path});
+        if path == () { return (); }
+    }
+    fs_mkdir(root);
+    fs_write(path_join(root, "download-dir.txt"), path);
+    download_dir(root)
+}
+
+fn export_book(root, folder, m) {
+    let dir = download_dir(root);
+    if !dir.custom { return #{path: local_path(folder), custom: false}; }
+    if !positive(m.count) || !fs_exists(folder) { throw "请先下载整本，再导出到自选文件夹"; }
+    let title = if type_of(m.title) == "string" { m.title } else { "" };
+    title.truncate(64);
+    let parts = m.prefix.split("-");
+    let tag = parts[0].to_upper() + "-" + parts[1] + if m.original { " 原图" } else { " 标准" };
+    let path = windows_folders(#{choose: false, root: local_path(root), path: dir.path,
+        source: local_path(folder), count: m.count, title: title, tag: tag});
+    if path == () { throw "没有生成下载副本"; }
+    fs_write(path_join(folder, "export-dir.txt"), path);
+    #{path: path, custom: true}
+}
+
 fn native_gallery(folder, m) {
     if !positive(m.start) || !positive(m.count) || m.start + m.count > 10001
         || m.page < m.start || m.page >= m.start + m.count { throw "请检查原生图集页码范围"; }
@@ -815,6 +990,12 @@ fn native_gallery(folder, m) {
     title.replace("\n", " "); title.replace("\r", " "); title.replace("\t", " ");
     title.trim(); title.truncate(256);
     if title == "" { title = "E-Hentai"; }
+    // 已下载整本必须是纯本机清单。宿主即使收到全是本地文件，只要带 title
+    // 或 gallery_id 也会建成在线只读图集。此处只交路径和起始页，不触网补页。
+    let offline = m.offline == true;
+    if offline && (m.dynamic == true || m.start != 1 || (m.urls != () && m.urls.len() != 0)) {
+        throw "离线阅读只能打开本机整本图片";
+    }
     if m.dynamic == true { return dynamic_gallery(folder, m, title); }
     let paths = [];
     let network = 0;
@@ -833,6 +1014,10 @@ fn native_gallery(folder, m) {
         if net == () { net = #{cookies: account(m), proxy: m.proxy}; }
         let image = resolve_page(m.urls[i], m.prefix, n, m.original, m.retry == true, net);
         paths.push(#{url: image.url, headers: image.headers});
+    }
+    if offline {
+        return [#{action: "open_gallery", paths: paths, page: m.page},
+            reply(#{count: m.count, start: 1, page: m.page, offline: true})];
     }
     let gallery = #{action: "open_gallery", title: title, paths: paths, page: m.page - m.start + 1};
     if m.gallery_id != () { gallery.gallery_id = m.gallery_id; }
@@ -882,6 +1067,15 @@ fn handle(ctx) {
         return reply(true);
     }
 
+    if m.op == "downloadDir" { return reply(download_dir(root)); }
+    if m.op == "chooseDownloadDir" || m.op == "resetDownloadDir" {
+        return reply(choose_download_dir(root, m.op == "resetDownloadDir"));
+    }
+    if m.op == "openDir" && m.prefix == () {
+        let dir = download_dir(root);
+        if !dir.custom { fs_mkdir(dir.path); }
+        return reply(reveal_dir(dir));
+    }
     if !good_prefix(m.prefix) { throw "无效的画廊标识"; }
     let book = path_join(path_join(root, "pages"), m.prefix);
     if m.op == "remove" {
@@ -890,6 +1084,9 @@ fn handle(ctx) {
     }
     m.original = m.original == true;
     let folder = path_join(book, if m.original { "original" } else { "normal" });
+    if m.op == "bookDir" { return reply(book_dir(folder)); }
+    if m.op == "openDir" { return reply(reveal_dir(book_dir(folder))); }
+    if m.op == "exportBook" { return reply(export_book(root, folder, m)); }
     if m.op == "scan" { return reply(scan(folder)); }
     if !positive(m.page) { throw "页码应在 1 到 10000 之间"; }
     if m.op == "gallery" { return native_gallery(folder, m); }

@@ -3,7 +3,7 @@ import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
-import {join} from 'node:path';
+import {join, resolve, basename} from 'node:path';
 
 const exe = '.work/host/target/debug/host.exe';
 const tmp = mkdtempSync('.work/native-');
@@ -242,6 +242,87 @@ test('图片解析、换线、原图跳转、已缓存页复用与本地/混排�
   assert.deepEqual(a[10], [{online:2, title:'春', page:2}, {data:{start:3,count:2,page:4}}]);
   assert.deepEqual(a[12], [{data:[1,2,7]}]);
   assert.deepEqual(a[14], [{data:[]}]);
+});
+
+test('本机整本必须返回 OpenGallery，不能因带标题或归属 ID 而变成在线只读图集', () => {
+  const root = join(tmp, 'local-gallery', 'pages', prefix, 'normal');
+  mkdirSync(root, {recursive:true});
+  for (const name of ['1.gif','2.r.gif']) writeFileSync(join(root, name), 'GIF89a012345');
+  const local = {op:'gallery', prefix, original:false, title:'本地', start:1, count:2, page:2,
+    offline:true, urls:[], gallery_id:'a'.repeat(32)};
+  const result = run('local-gallery', [local, {...local,count:3}, {...local,dynamic:true},
+    {...local,urls:[url(1),url(2)]}, {...local,offline:false}], 'main.rhai');
+  assert.deepEqual(Object.keys(result[0][0]).sort(), ['local','page']);
+  assert.equal(result[0][0].page, 2);
+  assert.deepEqual(result[0][0].local.map(p=>basename(p)), ['1.gif','2.r.gif']);
+  assert.deepEqual(result[0][1].data, {start:1,count:2,page:2,offline:true});
+  assert.match(result[1].error,/第 3 页未缓存/);
+  assert.match(result[2].error,/离线阅读/);
+  assert.match(result[3].error,/离线阅读/);
+  assert.equal(result[4][0].gallery_id, local.gallery_id);
+});
+
+test('自选目录导出：真实系统复制、特殊字符安全、按图片头命名、只增不删、删除任务不删外部副本', () => {
+  const root = resolve(tmp, 'custom');
+  const folder = join(root,'pages',prefix,'normal');
+  const custom = resolve(tmp, "独立读本 & 测试 '([1])");
+  mkdirSync(folder,{recursive:true});
+  mkdirSync(custom);
+  writeFileSync(join(root,'download-dir.txt'),custom);
+  writeFileSync(join(folder,'1.jpg'),'GIF89a012345');
+  writeFileSync(join(folder,'2.r.gif'),Buffer.from('iVBORw0KGgoAAAAN','base64'));
+  writeFileSync(join(folder,'3.webp'),'RIFF0000WEBP');
+  writeFileSync(join(folder,'ignore.gif'),'GIF89a012345');
+  const m = {op:'exportBook',prefix,original:false,count:3,title:"../水彩·春 $(1+1) ' & 路:径? 🎨",path:'D:\\bad'};
+  const r = run('custom', [{op:'downloadDir'}, m, {...m,op:'bookDir'}, m,
+    {...m,count:4}, {...m,op:'resetDownloadDir'}, {...m,op:'bookDir'}, {op:'remove',prefix}], 'main.rhai');
+  assert.deepEqual(r[0], data({path:custom,custom:true}));
+  assert.equal(r[1].error,undefined);
+  const first = r[1][0].data.path;
+  assert.equal(join(custom,basename(first)),first);
+  assert.match(basename(first),/水彩·春 \$\(1\+1\) ' & 路 径.*🎨 \[EH-123 标准\]$/);
+  assert.deepEqual(readdirSync(first),['00001.gif','00002.png','00003.webp']);
+  assert.equal(readFileSync(join(first,'00001.gif'),'utf8'),'GIF89a012345');
+  assert.deepEqual(r[2],r[1]);
+  assert.deepEqual(r[3],data({path:first+' (2)',custom:true}));
+  assert.match(r[4].error,/不完整/);
+  assert.deepEqual(r[5],data({path:join(root,'pages'),custom:false}));
+  assert.deepEqual(r[6],r[3]);
+  assert.deepEqual(r[7],data(true));
+  assert.equal(readdirSync(custom).length,2);
+});
+
+test('选择和打开目录：仿真仅替换交互入口，忽略页面路径，取消保留配置，拒绝非目录和路径穿越', () => {
+  const root = resolve(tmp,'pick');
+  const custom = resolve(tmp,'目标文件夹');
+  const folder = join(root,'pages',prefix,'original');
+  const file = join(root,'fake.exe');
+  mkdirSync(folder,{recursive:true});
+  mkdirSync(custom);
+  writeFileSync(file,'not an application');
+  const script = join(root,'folders.rhai');
+  writeFileSync(script, readFileSync('main.rhai','utf8')
+    .replace('exec(explorer, [dir.path])', 'fake_explorer(explorer, [dir.path])')
+    .replace('exec(exe, [','fake_chooser(exe, [') +
+    '\nfn fake_explorer(exe,a) { if !exe.ends_with("explorer.exe") || a.len()!=1 { throw "调用越界"; } #{success:true} }\n' +
+    'fn fake_chooser(exe,a) { if !exe.ends_with("powershell.exe") { throw "调用越界"; } let p=' +
+    JSON.stringify(join(root,'picked')) + '; let v=if fs_exists(p) { "" } else { '+JSON.stringify(custom)+
+    ' }; fs_write(p,"1"); #{success:true, code:0,stdout_truncated:false,stdout:v} }\n');
+  const open = {op:'openDir',path:'C:\\ignored'};
+  const choose = {op:'chooseDownloadDir',path:file};
+  const a = run('pick', [open,choose,choose,open,{...open,prefix,original:true},
+    {...open,prefix:'../outside'},{op:'resetDownloadDir'}],script);
+  assert.deepEqual(a[0],data({path:join(root,'pages'),custom:false}));
+  assert.deepEqual(a[1],data({path:custom,custom:true}));
+  assert.deepEqual(a[2],data(null));
+  assert.deepEqual(a[3],a[1]);
+  assert.deepEqual(a[4],data({path:folder,custom:false}));
+  assert.match(a[5].error,/画廊标识/);
+  assert.deepEqual(a[6],a[0]);
+  for (const bad of [file, root+'\\..\\pick', '\\\\remote\\share', root+'\\foo:stream']) {
+    writeFileSync(join(root,'download-dir.txt'),bad);
+    assert.match(run('pick',[open],script)[0].error,/文件夹|本机磁盘|路径无效/);
+  }
 });
 
 test('私有资源从校验过的页缓存登记，分块读回、释放及拒绝越界路径', () => {

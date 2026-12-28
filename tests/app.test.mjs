@@ -184,6 +184,34 @@ async function mount(t, web = false, shared = false, legacy = false) {
         }
         let data = null;
         if (m.op === 'text') data = m.url.includes('/g/') ? detail : list;
+        if (m.op === 'text' && window.autoPages) {
+          const url = new URL(m.url);
+          if (url.pathname === '/' && url.searchParams.has('next')) {
+            if (!window.nextTried) {
+              window.nextTried = true;
+              return dispatch({ type: 'reply', id, error: 'Timeout' });
+            }
+            data = list.replace('/g/1/', '/g/11/').replace('夏天的尾巴 · 海边的铁道', '远山与云');
+          } else if (url.pathname === '/') {
+            data += '<a id="unext" href="?next=10">下一页</a>';
+          } else if (url.pathname.startsWith('/g/')) {
+            const second = url.searchParams.get('p') === '1';
+            const start = second ? 19 : 1;
+            data =
+              detail.split('<div id="gdt">')[0].replace('7 pages', '36 pages') +
+              '<div id="gdt">' +
+              Array.from(
+                { length: 18 },
+                (_, i) =>
+                  '<a href="/s/afecef1234/1-' +
+                  (start + i) +
+                  '"><img src="https://ehgt.org/t/' +
+                  (start + i) +
+                  '.jpg"></a>',
+              ).join('') +
+              '</div>';
+          }
+        }
         if (m.url?.includes('/favorites.php')) {
           const change = m.url.includes('?inline_set=fs_f');
           const ordered = change && !window.rejectOrder;
@@ -192,6 +220,14 @@ async function mount(t, web = false, shared = false, legacy = false) {
             (ordered ? 'Favorited Time' : 'Published Time') +
             '</option></select></div>' +
             list;
+          if (window.manyFavorites) {
+            const offset = Number(new URL(m.url).searchParams.get('next') || 0);
+            data = data
+              .replace(/\/g\/(\d+)\//g, (_, gid) => '/g/' + (Number(gid) + offset) + '/')
+              .replace(/class="glink">/g, '$&' + offset + ' · ');
+            if (offset < 30)
+              data += '<a id="unext" href="/favorites.php?next=' + (offset + 10) + '">下一页</a>';
+          }
           if (change && window.holdOrder) {
             window.finishOrder = () => dispatch({ type: 'reply', id, data });
             return;
@@ -240,8 +276,13 @@ async function mount(t, web = false, shared = false, legacy = false) {
           data = { id: 'asset-' + m.page, size: 1048576 + 11, mime: 'image/png' };
           window.onRegister?.(m.page);
         }
-        if (m.op === 'gallery') data = { count: m.count, start: m.start };
+        if (m.op === 'gallery') data = { count: m.count, start: m.start, offline: m.offline };
+        if (m.op === 'chooseDownloadDir') window.custom = true;
+        if (m.op === 'resetDownloadDir') window.custom = false;
+        if (['downloadDir', 'resetDownloadDir', 'chooseDownloadDir', 'exportBook', 'openDir'].includes(m.op))
+          data = { custom: !!window.custom, path: window.custom ? 'D:\\画册' : 'C:\\ASV\\pages' };
         if (m.op === 'download') {
+          if (window.pauseTransfers) return;
           cache.set(m.page, sample(m.page - 1));
           data = { size: cache.get(m.page).size };
         }
@@ -264,6 +305,85 @@ async function mount(t, web = false, shared = false, legacy = false) {
   await tab.waitForSelector(legacy ? '.empty' : '.tile img[src]');
   return { tab, click, shot, errors };
 }
+
+test('连续浏览：延迟加载下一页、超时重试、跨页去重、预览自动展开并恢复位置', async (t) => {
+  const { tab, click, errors } = await mount(t);
+  await tab.setViewportSize({ width: 700, height: 540 });
+  await tab.evaluate(() => (window.autoPages = true));
+  await tab.locator('#query').fill('山');
+  await tab.locator('#query').press('Enter');
+  await tab.waitForSelector('.stream-end', { state: 'attached' });
+  assert.equal(await tab.locator('.tile').count(), 10);
+  assert.equal(await tab.evaluate(() => window.nextTried), undefined);
+  await tab.evaluate(() => (document.querySelector('#page').scrollTop = 5000));
+  await click('重试', '.stream-end');
+  await tab.locator('.tile').nth(10).waitFor();
+  assert.equal(await tab.locator('.tile').count(), 11);
+  assert.equal(await tab.locator('.tile').last().getByText('远山与云').count(), 1);
+  const scroll = await tab.locator('#page').evaluate((el) => el.scrollTop);
+  assert.ok(scroll > 500);
+  await tab.locator('.tile').first().click();
+  await tab.waitForSelector('.preview');
+  assert.equal(await tab.locator('.preview').count(), 18);
+  await tab.evaluate(() => (document.querySelector('#page').scrollTop = 6000));
+  await tab.locator('.preview').nth(35).waitFor();
+  assert.equal(await tab.locator('.preview').last().innerText(), '36');
+  assert.equal(await tab.evaluate(() => calls.filter((m) => m.url?.includes('p=1')).length), 1);
+  await tab.locator('.preview').last().click();
+  await tab.waitForSelector('.er-stage [data-page="36"] img');
+  await tab.locator('[data-r="back"]').click();
+  assert.equal(await tab.locator('.preview').count(), 36);
+  assert.ok(await tab.locator('#page').evaluate((el) => el.scrollTop > 500));
+  await click('返回', '#toolbar');
+  await tab.locator('.tile').nth(10).waitFor();
+  assert.equal(await tab.locator('.tile').count(), 11);
+  assert.deepEqual(errors, []);
+});
+
+test('全局分类屏蔽和重置独立于普通搜索条件', async (t) => {
+  const { tab, click, shot, errors } = await mount(t);
+  await click('全局屏蔽', '#rail');
+  await click('分类', 'dialog');
+  await tab.getByRole('checkbox', { name: '非成人' }).check();
+  await shot('category150');
+  await click('保存规则');
+  await tab.getByText('本页内容已全部屏蔽').waitFor();
+  await click('全局屏蔽', '#rail');
+  await tab.locator('dialog .rule-tabs button').filter({ hasText: '分类' }).click();
+  await click('全部取消', 'dialog');
+  await click('保存规则');
+  await tab.waitForSelector('.tile');
+  assert.equal(await tab.locator('.tile').count(), 10);
+  assert.deepEqual(errors, []);
+});
+
+test('云端收藏升序滚到底只补下一批，重排后不跟着列表底部连续请求', async (t) => {
+  const { tab, click, errors } = await mount(t, true);
+  await tab.setViewportSize({ width: 920, height: 540 });
+  await click('登录');
+  await click('打开登录窗口');
+  await tab.evaluate(() => {
+    window.manyFavorites = true;
+    completeWeb(true);
+  });
+  await tab.getByRole('button', { name: '管理账号' }).waitFor();
+  await click('云端收藏', '#rail');
+  await click('降序');
+  await tab.locator('#page').evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await tab.locator('.tile').nth(19).waitFor();
+  await tab.getByText('仅对已合并的 2 页排序').waitFor();
+  assert.deepEqual(
+    await tab.locator('.tile strong').allTextContents(),
+    [10, 0].flatMap((n) => [...titles].reverse().map((t) => n + ' · ' + t)),
+  );
+  assert.ok(
+    await tab.locator('#page').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight > 430),
+  );
+  await tab.locator('#page').evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await tab.locator('.tile').nth(29).waitFor();
+  assert.equal(await tab.locator('.tile').count(), 30);
+  assert.deepEqual(errors, []);
+});
 
 test('真实 SDK：排序不弹窗、切换中能取消、失败保留卡片、成功只调用一次，换序复用图片节点', async (t) => {
   const { tab, click, shot, errors } = await mount(t, true);
@@ -459,20 +579,42 @@ test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅�
   await tab.getByPlaceholder('论坛密码').waitFor();
   await click('取消', 'dialog');
   assert.ok(!(await tab.evaluate(() => calls.some((c) => c.url?.includes('gallerypopups')))));
+  // 此用例要在下载进行中验证暂停，不让预读提前缓存整套七页样本。
+  await tab.evaluate(async () => (await import('/library.js')).configure({ preload: 0 }));
   await click('开始阅读');
   await tab.waitForSelector('.er-stage img');
   await tab.keyboard.press('ArrowRight');
   await tab.keyboard.press('b');
   await shot('reading');
   await tab.locator('[data-r="back"]').click();
+  await tab.evaluate(() => {
+    window.pauseTransfers = true;
+  });
   await click('下载管理', '.synopsis');
   await click('下载管理', '#rail');
   await shot('jobs');
   await click('暂停');
+  await tab.evaluate(() => {
+    window.pauseTransfers = false;
+  });
+  await click('选择文件夹');
+  await tab.getByText('D:\\画册', { exact: true }).waitFor();
   await click('继续');
   await click('Asako');
   await tab.locator('dialog').waitFor({ state: 'hidden' });
   assert.equal(await tab.evaluate(() => calls.find((c) => c.op === 'gallery').count), 7);
+  assert.ok(await tab.evaluate(() => calls.find((c) => c.op === 'gallery').offline));
+  assert.equal(await tab.evaluate(() => calls.filter((c) => c.op === 'exportBook').length), 1);
+  await click('打开所在目录');
+  assert.ok(await tab.evaluate(() => calls.find((c) => c.op === 'openDir')?.prefix));
+  await click('检查并补全缺页');
+  await tab.getByText(/本机文件完整/).waitFor();
+  assert.equal(await tab.evaluate(() => calls.filter((c) => c.op === 'exportBook').length), 1);
+  await shot('saved150');
+  await tab.setViewportSize({ width: 360, height: 720 });
+  assert.ok(await tab.locator('#page').evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await shot('jobs-narrow150');
+  await tab.setViewportSize({ width: 1220, height: 820 });
   await tab.locator('dialog').waitFor({ state: 'hidden' });
   await click('书签', '#rail');
   assert.equal(await tab.locator('.row-body .active').count(), 1);

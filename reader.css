@@ -131,21 +131,35 @@
 }
 
 /* 使用系统滚动物理行为，隐藏滚动条，用底部页码轨道避免滚动条随条漫窗口重排跳动。 */
-.er-screen {
+.er-viewport {
   position: relative;
   flex: 1;
   min-height: 0;
+  color: var(--er-ink);
+  background: var(--er-bg);
+  transition:
+    background-color 180ms ease,
+    color 180ms ease;
+}
+.er-screen,
+.er-hold {
+  position: absolute;
+  inset: 0;
+}
+.er-hold {
+  overflow: hidden;
+  pointer-events: none;
+}
+.er-wait .er-stage .er-ready {
+  visibility: hidden;
+}
+.er-screen {
   outline: 0;
   overflow: auto;
   overflow-anchor: none;
   scrollbar-width: none;
   overscroll-behavior: contain;
   touch-action: none;
-  color: var(--er-ink);
-  background: var(--er-bg);
-  transition:
-    background-color 180ms ease,
-    color 180ms ease;
 }
 .er-screen::-webkit-scrollbar {
   display: none;
@@ -179,7 +193,6 @@
   height: 100%;
   max-width: none;
   pointer-events: none;
-  animation: er-in 125ms ease-out;
 }
 .er-page:has(img)::after {
   content: '';
@@ -188,20 +201,42 @@
   background: rgba(0, 0, 0, var(--er-shade));
   pointer-events: none;
 }
-.er-loading {
-  opacity: 0;
-  animation: er-in 180ms ease-out 160ms forwards;
+.er-loading,
+.er-error > div {
+  width: min(274px, calc(100% - 14px));
+  background: color-mix(in srgb, var(--elevated) 97%, transparent);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  line-height: 1.45;
+  box-shadow: 0 4px 18px #0002;
+  font-variant-numeric: tabular-nums;
 }
-.er-loading::before {
-  content: '';
+.er-loading {
+  animation: er-in 100ms ease-out 100ms both;
+}
+.er-loading.er-report {
+  animation: none;
+}
+.er-loading > div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.er-loading strong {
+  color: var(--accent);
+}
+.er-loading progress {
   display: block;
-  width: 24px;
-  height: 24px;
-  margin: 0 auto 10px;
-  border: 2px solid color-mix(in srgb, var(--er-ink) 15%, transparent);
-  border-top-color: var(--er-ink);
-  border-radius: 50%;
-  animation: er-busy 820ms linear infinite;
+  width: 100%;
+  margin: 6px 0 0;
+  height: 10px;
+}
+.er-loading small:not(:empty) {
+  display: block;
+  margin-top: 6px;
 }
 .er-error {
   padding: 12px;
@@ -225,9 +260,90 @@
 
 /* 进度、页码和画布沿用 Asako 的左右镜像规则。 */
 .er-bottom {
+  position: relative;
   flex: none;
   padding-bottom: 6px;
   border-top: 1px solid var(--line);
+}
+.er-film {
+  --er-pitch: 69px;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  height: 101px;
+  touch-action: pan-x;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+}
+.er-film > div {
+  position: relative;
+  height: 100%;
+  margin: 0 auto;
+}
+.er-reader .er-film button {
+  position: absolute;
+  top: 5px;
+  height: calc(100% - 10px);
+  padding: 2px 2px 21px;
+  margin-left: 3px;
+  width: calc(var(--er-pitch) - 6px);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  overflow: hidden;
+  font-size: 12px;
+}
+.er-film button span {
+  position: absolute;
+  bottom: 4px;
+}
+.er-reader .er-film button[aria-current='page'] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: var(--accent);
+}
+.er-reader .er-film button:not(:disabled):hover {
+  border-color: var(--accent);
+}
+.er-film img,
+.er-peek img {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.er-film button:not(:has(img))::before {
+  content: '';
+  width: 68%;
+  height: 80%;
+  border-radius: 3px;
+  background: var(--wash);
+}
+.er-peek {
+  position: absolute;
+  z-index: 2;
+  bottom: 57px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  text-align: center;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--elevated);
+  width: min(154px, 46vw);
+  box-shadow: 0 6px 22px #0003;
+  animation: er-in 100ms ease-out;
+}
+.er-peek img {
+  display: block;
+  height: auto;
+  max-height: min(28vh, 170px);
+  margin-bottom: 5px;
+}
+.er-reader:has(.er-film:not([hidden])):not(.er-quiet) .er-flash {
+  bottom: 170px;
 }
 .er-reader .er-track {
   --er-direction: to right;
@@ -246,7 +362,11 @@
 .er-track::-webkit-slider-runnable-track {
   height: 3px;
   border-radius: 2px;
-  background: linear-gradient(var(--er-direction), var(--accent) var(--er-percent), var(--line) var(--er-percent));
+  background: linear-gradient(
+    var(--er-direction),
+    var(--accent) var(--er-percent),
+    var(--line) var(--er-percent)
+  );
 }
 .er-track::-webkit-slider-thumb {
   appearance: none;
@@ -377,11 +497,6 @@
 .er-quiet .er-flash {
   bottom: 18px;
 }
-@keyframes er-busy {
-  to {
-    transform: rotate(360deg);
-  }
-}
 @keyframes er-in {
   from {
     opacity: 0;
@@ -403,6 +518,14 @@
   }
 }
 @media (max-width: 550px) {
+  .er-film {
+    --er-pitch: 56px;
+    height: 84px;
+  }
+  .er-loading,
+  .er-error > div {
+    padding: 10px;
+  }
   .er-bar {
     padding-inline: 5px;
     gap: 1px;
@@ -436,6 +559,15 @@
   }
 }
 @media (max-width: 370px) {
+  .er-top .er-segment button {
+    min-width: 34px;
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+  .er-top > button {
+    min-width: 29px;
+    padding-inline: 5px;
+  }
   .er-reader [data-r='contain'] {
     display: none;
   }

@@ -26,7 +26,7 @@ export const prefs = {
   rtl: false,
   fit: 'contain',
   paper: 'dark',
-  preload: 2,
+  preload: 5,
   soloCover: true,
   gap: 0,
   history: true,
@@ -128,6 +128,7 @@ export function sessionCookie(value, id = '') {
   invalidateCatalog();
   hotPages.clear();
   hotCovers.clear();
+  hotTiles.clear();
 }
 export const isManual = () => !!manualCookie;
 // 只有启动消息携带完整能力列表，后续换主题的 context 不一定带这些标记。
@@ -143,7 +144,7 @@ const mutation = (msg) =>
 // 相同的读请求（含下载任务和阅读器共用的一页）合并；每个调用者单独取消。
 // 最后一个订阅者退出才中止底层任务。预读变成当前页时，排队项也跟着提级。
 const pending = new Map();
-const rank = (priority) => priority.rank ?? priority;
+const rank = (priority) => (typeof priority === 'function' ? priority() : (priority.rank ?? priority));
 function share(key, signal, start, priority = 1, onProgress) {
   signal = signal ? AbortSignal.any([session.signal, signal]) : session.signal;
   return new Promise((resolve, reject) => {
@@ -161,6 +162,7 @@ function share(key, signal, start, priority = 1, onProgress) {
           return best;
         },
         progress(data) {
+          task.latest = data;
           for (const client of clients) client.onProgress?.(data);
         },
       };
@@ -176,6 +178,7 @@ function share(key, signal, start, priority = 1, onProgress) {
     }
     const client = { priority, onProgress };
     task.clients.add(client);
+    if (task.latest) onProgress?.(task.latest);
     const leave = () => {
       task.clients.delete(client);
       if (!task.clients.size) task.control.abort();
@@ -214,7 +217,7 @@ function drain() {
 }
 window.addEventListener('asako:active', drain);
 export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}) {
-  const authenticated = ['text', 'gallery', 'download'].includes(msg.op);
+  const authenticated = ['text', 'download'].includes(msg.op) || (msg.op === 'gallery' && !msg.offline);
   if (authenticated) signal = signal ? AbortSignal.any([session.signal, signal]) : session.signal;
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
@@ -229,7 +232,7 @@ export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}
         if (authenticated) req.member = member;
         if (msg.op === 'text' && msg.url.includes('/favorites.php') && supportsFavoriteSession())
           req.captureSession = true;
-        if (prefs.proxy) req.proxy = prefs.proxy;
+        if (prefs.proxy && !msg.offline) req.proxy = prefs.proxy;
         if (manualCookie && (authenticated || msg.op === 'status') && msg.cookie == null)
           req.cookie = manualCookie;
         for (let attempt = 0; ; attempt++) {
@@ -249,12 +252,12 @@ export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}
             const result = await window.asako.invoke(req, {
               // 登记已经发出时仍接收编号，由 load 的 finally 释放；取消令牌仍能移除排队项。
               signal: msg.op === 'asset' ? undefined : signal,
-              onProgress,
+              onProgress: msg.op === 'download' && onProgress ? measure(onProgress) : onProgress,
               timeoutMs: timeoutMs ?? (['thumb', 'download'].includes(msg.op) ? 160000 : 65000),
             });
             if (msg.op === 'remove') {
               forgetPages(msg.prefix);
-              removeTracked(msg.prefix);
+              await removeTracked(msg.prefix);
             }
             if (mutation(msg)) invalidateCatalog();
             return result;
@@ -275,6 +278,34 @@ export function invoke(msg, { signal, priority = 1, onProgress, timeoutMs } = {}
     waiting.push(job);
     drain();
   });
+}
+
+// 宿主每次上报本段已收到的累计字节，不是本次新增的字节。长度未知时 total 为 null。
+// 回退到较小的计数说明新的响应已开始，速率随之重置，不把两段相减得出负数。
+function measure(notify) {
+  let last = performance.now(),
+    bytes = 0,
+    speed = 0;
+  return ({ received, total }) => {
+    if (!Number.isFinite(received) || received < 0) return;
+    const now = performance.now();
+    const seconds = Math.max(0.001, (now - last) / 1000);
+    if (received < bytes) {
+      bytes = 0;
+      speed = 0;
+    }
+    if (received !== bytes) {
+      const rate = (received - bytes) / seconds;
+      speed += (rate - speed) * (speed ? Math.min(1, seconds / 0.6) : 1);
+      last = now;
+      bytes = received;
+    }
+    notify({
+      received,
+      total: Number.isFinite(total) && total >= received ? total : 0,
+      speed: Math.round(speed),
+    });
+  };
 }
 
 // 只短时记住解析后的列表和详情；HTML、收藏备注、账户信息和写操作不入缓存。
@@ -358,15 +389,39 @@ class BlobCache {
 }
 const hotCovers = new BlobCache(8 * MiB);
 const hotPages = new BlobCache(32 * MiB);
+const hotTiles = new BlobCache(8 * MiB);
 
 // 封面与拼图预览由 Rhai 匿名获取。
 // 第二版拆开图片与访问记录，命中时只更新小记录；字节总数与增删在同一事务内提交。
 const emptyUsage = () => ({ count: 0, bytes: 0 });
 let db;
-function covers() {
+function cacheDB() {
   return (db ??= new Promise((resolve, reject) => {
-    const open = indexedDB.open('shiori-thumbs', 2);
+    const open = indexedDB.open('shiori-thumbs', 3);
+    let migrated = false;
     open.onupgradeneeded = ({ oldVersion }) => {
+      // 第三版：在线书页只在这里记文件索引，图片仍由原生端保管。
+      const pages = open.result.createObjectStore('pages');
+      pages.createIndex('used', 'used');
+      pages.createIndex('prefix', 'prefix');
+      const legacy = get('lru', []);
+      const usage = { ...emptyUsage(), serial: 0 };
+      const jobs = new Set(
+        legacy.length
+          ? allBooks()
+              .filter((b) => b.job)
+              .map((b) => keyOf(b.item))
+          : []
+      );
+      for (const row of legacy.reverse()) {
+        if (!row?.size || jobs.has(row.prefix)) continue;
+        pages.put({ ...row, used: ++usage.serial }, pageKey(row, row.page));
+        usage.bytes += row.size;
+        ++usage.count;
+      }
+      pages.put(usage, 'total');
+      migrated = true;
+      if (oldVersion === 2) return;
       const access = open.result.createObjectStore('access');
       access.createIndex('time', 'time');
       if (!oldVersion) {
@@ -400,6 +455,8 @@ function covers() {
     };
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
+      // 升级事务成功后才移除旧索引；失败或被旧标签页阻塞时旧数据仍在。
+      if (migrated) put('lru', null);
       const database = open.result;
       database.onversionchange = () => {
         database.close();
@@ -423,16 +480,16 @@ function committed(tx) {
   });
 }
 export async function coverUsage() {
-  const access = (await covers()).transaction('access').objectStore('access');
+  const access = (await cacheDB()).transaction('access').objectStore('access');
   return (await value(access.get('total'))) ?? emptyUsage();
 }
 async function touchCover(url) {
-  const access = (await covers()).transaction('access', 'readwrite').objectStore('access');
+  const access = (await cacheDB()).transaction('access', 'readwrite').objectStore('access');
   const row = await value(access.get(url));
   if (row) access.put({ ...row, time: Date.now() }, url);
 }
 async function storeCover(url, blob, signal) {
-  const database = await covers();
+  const database = await cacheDB();
   signal?.throwIfAborted();
   const tx = database.transaction(['cache', 'access'], 'readwrite');
   const store = tx.objectStore('cache'),
@@ -446,29 +503,35 @@ async function storeCover(url, blob, signal) {
     access.put({ time: Date.now(), size: blob.size }, url);
   }
   const limit = prefs.coverMB * MiB;
-  if (total.bytes > limit || total.count > 4096) {
-    const oldest = access.index('time').openCursor();
-    let row = await value(oldest);
-    while (row) {
-      store.delete(row.primaryKey);
-      row.delete();
+  // 降低几个 GB 的上限时按批量读元数据，不为每个条目排一次游标事件。
+  while (total.bytes > limit) {
+    const index = access.index('time');
+    const count = Math.min(512, Math.ceil(((total.bytes - limit) * total.count) / total.bytes) + 2);
+    const [keys, rows] = await Promise.all([
+      value(index.getAllKeys(null, count)),
+      value(index.getAll(null, count)),
+    ]);
+    if (!rows.length) break;
+    for (const [i, row] of rows.entries()) {
+      store.delete(keys[i]);
+      access.delete(keys[i]);
       --total.count;
-      total.bytes -= row.value.size;
-      if (total.bytes <= limit && total.count <= 4096) break;
-      row.continue();
-      row = await value(oldest);
+      total.bytes -= row.size;
+      if (total.bytes <= limit) break;
     }
   }
   access.put(total, 'total');
   await committed(tx);
 }
 function forgetCovers() {
-  for (const [key, task] of pending) if (key.startsWith('thumb:')) task.control.abort();
+  for (const [key, task] of pending)
+    if (key.startsWith('thumb:') || key.startsWith('tile:')) task.control.abort();
   hotCovers.clear();
+  hotTiles.clear();
 }
 export async function clearCovers() {
   forgetCovers();
-  const tx = (await covers()).transaction(['cache', 'access'], 'readwrite');
+  const tx = (await cacheDB()).transaction(['cache', 'access'], 'readwrite');
   tx.objectStore('cache').clear();
   tx.objectStore('access').clear();
   await committed(tx);
@@ -479,9 +542,12 @@ function forgetPages(prefix) {
   for (const key of hotPages.items.keys()) {
     if (!prefix || key.startsWith(prefix + ':')) hotPages.delete(key);
   }
+  for (const key of hotTiles.items.keys()) {
+    if (!prefix || key.startsWith(prefix + ':')) hotTiles.delete(key);
+  }
   for (const [key, task] of pending) {
     const [op, book] = key.split(':', 2);
-    if (op !== 'load' && op !== 'download') continue;
+    if (!['load', 'download', 'local', 'preview'].includes(op)) continue;
     if (prefix ? book === prefix : !get('b.' + book)?.job) task.control.abort();
   }
 }
@@ -496,36 +562,91 @@ window.addEventListener('storage', (e) => {
 export async function clearCache() {
   resetCaches();
   await invoke({ op: 'clear' });
+  const tx = (await cacheDB()).transaction('pages', 'readwrite');
+  tx.objectStore('pages').clear();
+  await committed(tx);
+  estimatedBytes = 0;
   put('lru', null);
-  put('cache-change', crypto.randomUUID());
   await clearCovers();
+  try {
+    put('cache-change', crypto.randomUUID());
+  } catch {
+    /* 空间已满时也要能清理。 */
+  }
 }
 
 // 在线看过的页按最近使用时间淘汰，单独下载的作品（包括暂停的任务）不参与。
 // 下载提交后就登记，避免快翻取消读回时漏掉文件；不在分块传输时逐块写存储。
-let pruning;
+let pruning, estimatedBytes;
 export function cachedMB() {
-  return Math.ceil(get('lru', []).reduce((sum, x) => sum + x.size, 0) / MiB);
+  return Math.ceil((estimatedBytes ?? get('lru', []).reduce((sum, x) => sum + x.size, 0)) / MiB);
+}
+export async function pageUsage() {
+  const store = (await cacheDB()).transaction('pages').objectStore('pages');
+  const { count, bytes } = (await value(store.get('total'))) ?? emptyUsage();
+  estimatedBytes = bytes;
+  return { count, bytes };
+}
+async function tracked(key) {
+  try {
+    const store = (await cacheDB()).transaction('pages').objectStore('pages');
+    return !!(await value(store.getKey(key)));
+  } catch {
+    // 索引不可用时直接向宿主探测，避免错过离线文件。
+    return true;
+  }
 }
 export const untrack = (item) => removeTracked(keyOf(item));
-function removeTracked(prefix) {
-  const entries = get('lru', []);
-  const rest = entries.filter((v) => v.prefix !== prefix);
-  if (entries.length !== rest.length) put('lru', rest);
+async function removeTracked(prefix, batch) {
+  try {
+    const tx = (await cacheDB()).transaction('pages', 'readwrite');
+    const store = tx.objectStore('pages');
+    const total = await value(store.get('total'));
+    if (!total?.count) return;
+    const rows = batch
+      ? await Promise.all(batch.map((row) => value(store.get(pageKey(row, row.page)))))
+      : await value(store.index('prefix').getAll(prefix));
+    for (const [i, row] of rows.entries()) {
+      if (!row || (batch && row.used !== batch[i].used)) continue;
+      const key = pageKey(row, row.page);
+      store.delete(key);
+      if (batch) {
+        hotPages.delete(key);
+        hotTiles.delete(key);
+      }
+      total.bytes -= row.size;
+      --total.count;
+    }
+    store.put(total, 'total');
+    await committed(tx);
+    estimatedBytes = total.bytes;
+  } catch (e) {
+    // 避免清理循环卡在无法提交删除的批次；转入主动下载时不阻塞任务。
+    if (batch) throw e;
+  }
 }
-function track(item, id, page, size, fromMemory = false) {
+async function track(item, id, page, size, fromMemory = false) {
   if (record(item).job) return true;
-  const entries = get('lru', []);
-  const old = entries.findIndex(
-    (x) => x.prefix === id.prefix && x.page === page && x.original === id.original
-  );
-  // 另一标签可能已淘汰这页或删除了下载。只凭旧 Blob 不能把它重新登记成磁盘文件。
-  if (old < 0 && fromMemory) return false;
-  if (old === 0 && entries[0].size === size) return true;
-  if (old >= 0) entries.splice(old, 1);
-  entries.unshift({ ...id, page, size });
-  put('lru', entries);
-  if (entries.reduce((sum, x) => sum + x.size, 0) > prefs.cacheMB * MiB) trimPages();
+  try {
+    const tx = (await cacheDB()).transaction('pages', 'readwrite');
+    const store = tx.objectStore('pages'),
+      key = pageKey(id, page);
+    const [old, summary] = await Promise.all([value(store.get(key)), value(store.get('total'))]);
+    // 另一标签可能已淘汰这页或删除了下载。只凭旧 Blob 不能把它重新登记成磁盘文件。
+    if (!old && fromMemory) return false;
+    const total = summary ?? { ...emptyUsage(), serial: 0 };
+    if (!old || old.used !== total.serial || old.size !== size) {
+      if (!old) ++total.count;
+      total.bytes += size - (old?.size || 0);
+      store.put({ ...id, page, size, used: ++total.serial }, key);
+      store.put(total, 'total');
+      await committed(tx);
+    }
+    estimatedBytes = total.bytes;
+    if (total.bytes > prefs.cacheMB * MiB) trimPages();
+  } catch {
+    // 缓存索引写满不应丢失已经取得的图片，更不能挤占书架、下载记录和阅读进度。
+  }
   return true;
 }
 export async function trimCache() {
@@ -539,16 +660,23 @@ function trimPages() {
 async function prune() {
   try {
     for (;;) {
-      const entries = get('lru', []);
-      let size = 0;
-      const batch = entries.filter((x) => (size += x.size) > prefs.cacheMB * MiB).slice(-32);
+      const store = (await cacheDB()).transaction('pages').objectStore('pages');
+      const total = await value(store.get('total'));
+      const limit = prefs.cacheMB * MiB;
+      if (!total || total.bytes <= limit) return;
+      const entries = await value(store.index('used').getAll(null, 32));
+      const batch = [];
+      for (const row of entries) {
+        batch.push(row);
+        total.bytes -= row.size;
+        if (total.bytes <= limit) break;
+      }
       if (!batch.length) return;
-      const items = batch.filter((x) => !get('b.' + x.prefix)?.job);
+      const items = batch
+        .filter((x) => !get('b.' + x.prefix)?.job)
+        .map(({ prefix, original, page }) => ({ prefix, original, page }));
       if (items.length) await invoke({ op: 'evict', items }, { priority: 5 });
-      const removed = new Set(batch.map((x) => pageKey(x, x.page)));
-      for (const key of removed) hotPages.delete(key);
-      const remaining = get('lru', []).filter((x) => !removed.has(pageKey(x, x.page)));
-      put('lru', remaining);
+      await removeTracked(null, batch);
     }
   } catch {
     /* 文件暂时被占用时保留索引，下次读页再试。 */
@@ -567,7 +695,7 @@ export async function thumb(url, signal) {
     let blob = hotCovers.get(url);
     if (!blob && disk) {
       try {
-        const store = (await covers()).transaction('cache').objectStore('cache');
+        const store = (await cacheDB()).transaction('cache').objectStore('cache');
         blob = (await value(store.get(url)))?.blob;
       } catch {
         /* 隐私模式下只使用本标签页的内存。 */
@@ -592,6 +720,99 @@ export async function thumb(url, signal) {
   });
 }
 
+// 一张拼图只解码一次，同批格子各画到自己的画布上。最后一格取完就释放整张位图。
+const sheets = new WeakMap();
+async function thumbnail(source, signal, item) {
+  let sheet = sheets.get(source);
+  if (!sheet) {
+    sheet = { pixels: createImageBitmap(source), users: 0 };
+    sheets.set(source, sheet);
+  }
+  ++sheet.users;
+  let image;
+  try {
+    image = await sheet.pixels;
+    signal.throwIfAborted();
+    let x = 0,
+      y = 0,
+      w = image.width,
+      h = image.height;
+    if (item) {
+      // CSS 坐标属于背景绘制尺寸，可能与原图像素不同。只声明一边时另一边按比例缩放。
+      const sx = item.sheetWidth ? image.width / item.sheetWidth : 0;
+      const sy = item.sheetHeight ? image.height / item.sheetHeight : 0;
+      const scaleX = sx || sy || 1,
+        scaleY = sy || sx || 1;
+      w = Math.round(item.width * scaleX);
+      h = Math.round(item.height * scaleY);
+      x = Math.round(
+        item.xPercent ? ((image.width - w) * item.xPercent) / 100 : -(item.offset || 0) * scaleX
+      );
+      y = Math.round(
+        item.yPercent ? ((image.height - h) * item.yPercent) / 100 : -(item.offsetY || 0) * scaleY
+      );
+      if (x >= image.width || y >= image.height || x + w <= 0 || y + h <= 0) return null;
+      if (x === 0 && y === 0 && w >= image.width && h >= image.height) return source;
+    }
+    if (w < 1 || h < 1) return null;
+    const ratio = Math.min(1, 240 / w, 320 / h);
+    const canvas = new OffscreenCanvas(
+      Math.max(1, Math.round(w * ratio)),
+      Math.max(1, Math.round(h * ratio))
+    );
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(image, x, y, w, h, 0, 0, canvas.width, canvas.height);
+    return canvas.convertToBlob(item ? { type: 'image/png' } : { type: 'image/webp', quality: 0.84 });
+  } finally {
+    if (!--sheet.users) {
+      sheets.delete(source);
+      image?.close();
+    }
+  }
+}
+
+export async function previewBlob(item, signal) {
+  signal?.throwIfAborted();
+  if (!item?.thumb) return null;
+  if (item.direct || (!item.width && !item.height && !item.offset && !item.offsetY))
+    return thumb(item.thumb, signal);
+  if (!item.width || !item.height) return null;
+  const key = JSON.stringify([
+    item.thumb,
+    item.width,
+    item.height,
+    item.offset,
+    item.offsetY,
+    item.xPercent,
+    item.yPercent,
+    item.sheetWidth,
+    item.sheetHeight,
+  ]);
+  const cached = hotTiles.get(key);
+  if (cached) return cached;
+  return share('tile:' + key, signal, async (active) => {
+    const source = await thumb(item.thumb, active);
+    const tile = await thumbnail(source, active, item);
+    active.throwIfAborted();
+    if (tile) hotTiles.set(key, tile);
+    return tile;
+  });
+}
+
+// 离线列表一屏可能同时出现几十页，最多让两张原图同时读回和解码。
+const previewSlots = [Promise.resolve(), Promise.resolve()];
+function localThumbnail(read, signal) {
+  const work = previewSlots.shift().then(async () => {
+    signal.throwIfAborted();
+    const blob = await read();
+    signal.throwIfAborted();
+    return blob ? thumbnail(blob, signal) : null;
+  });
+  previewSlots.push(work.catch(() => {}));
+  return work;
+}
+
 // 站点返回的是 /s/ 页面，不是可长期分享的图片地址。缓存目录页索引；
 // 翻到下一组或跨页才读后续目录，原生动作和在线阅读复用同一映射。
 export class Book {
@@ -599,24 +820,60 @@ export class Book {
     this.item = item;
     this.service = api(item.site);
     this.id = { prefix: keyOf(item), original };
-    this.urls = new Map();
+    this.previews = new Map();
     this.index(item);
   }
   index(detail) {
     if (!detail.previews?.length) return;
     if (detail.previews[0].page === 1) this.batch = detail.batchLength || detail.previews.length;
-    for (const { page, url } of detail.previews) this.urls.set(page, url);
+    for (const item of detail.previews) this.previews.set(item.page, item);
   }
   async resolve(page, signal) {
     signal?.throwIfAborted();
-    if (this.urls.has(page)) return this.urls.get(page);
+    if (this.previews.has(page)) return this.previews.get(page).url;
     const p = this.batch ? Math.floor((page - 1) / this.batch) : 0;
     // 和详情预览、其他 Book 实例共用同一目录请求。
     this.index(await this.service.detail(this.item, p, signal));
     signal?.throwIfAborted();
     if (!p && page > this.batch) return this.resolve(page, signal);
-    if (!this.urls.has(page)) throw Error('第 ' + page + ' 页的地址找不到，请重新载入画廊。');
-    return this.urls.get(page);
+    if (!this.previews.has(page)) throw Error('第 ' + page + ' 页的地址找不到，请重新载入画廊。');
+    return this.previews.get(page).url;
+  }
+  get offline() {
+    const job = record(this.item).job;
+    return !!job && job.done === this.item.pages;
+  }
+  async preview(page, { signal, offline = this.offline } = {}) {
+    signal?.throwIfAborted();
+    if (!Number.isInteger(page) || page < 1 || page > this.item.pages) return null;
+    const key = pageKey(this.id, page);
+    const cached = hotTiles.get(key);
+    if (cached) return cached;
+    return share(
+      'preview:' + key + ':' + offline,
+      signal,
+      async (active) => {
+        // 即便只有书架摘要，离线也可以取图。若网络预览可用，只探测已记账的本地页。
+        const known =
+          hotPages.items.has(key) ||
+          !!record(this.item).job ||
+          offline ||
+          !this.batch ||
+          (await tracked(key));
+        if (known) {
+          const tile = await localThumbnail(() => hotPages.get(key) || this.local(page, active, 4), active);
+          active.throwIfAborted();
+          if (tile) {
+            hotTiles.set(key, tile);
+            return tile;
+          }
+        }
+        if (offline) return null;
+        await this.resolve(page, active);
+        return previewBlob(this.previews.get(page), active);
+      },
+      4
+    );
   }
   scan(signal) {
     return invoke({ op: 'scan', ...this.id }, { signal });
@@ -633,44 +890,65 @@ export class Book {
           { signal: active, priority: task, onProgress: task.progress }
         );
         active.throwIfAborted();
-        if (retry) hotPages.delete(key);
-        track(this.item, this.id, page, res.size);
+        if (retry) {
+          hotPages.delete(key);
+          hotTiles.delete(key);
+        }
+        await track(this.item, this.id, page, res.size);
         return res;
       },
       priority,
       onProgress
     );
   }
-  async load(page, { signal, retry = false, prefetch = false } = {}) {
+  async load(
+    page,
+    { signal, retry = false, prefetch = false, priority = prefetch ? 3 : 0, onProgress } = {}
+  ) {
     signal?.throwIfAborted();
     const key = pageKey(this.id, page);
     const cached = !retry && hotPages.get(key);
-    if (cached && track(this.item, this.id, page, cached.size, true)) return cached;
+    if (cached && (await track(this.item, this.id, page, cached.size, true))) {
+      signal?.throwIfAborted();
+      return cached;
+    }
     return share(
       'load:' + key + ':' + retry,
       signal,
       async (active, task) => {
-        const blob = await this.read(page, active, retry, task);
+        // 下载脚本在请求 /s/ 之前也会查盘。已拿到目录、未登记的在线页不必先空读一次。
+        // 离线或只持有书架摘要时仍坚持先查本地，不能为了探测缓存去取目录。
+        const known = !retry && (!this.previews.has(page) || !!record(this.item).job || (await tracked(key)));
+        let blob = known ? await this.local(page, active, task) : null;
+        if (!blob) {
+          if (this.offline) throw Error('离线文件缺失或损坏，请到下载管理补全。');
+          await this.download(page, active, retry, task, task.progress);
+          blob = await this.local(page, active, task);
+        } else await track(this.item, this.id, page, blob.size);
+        if (!blob) throw Error('未读到图片，请重试。');
         active.throwIfAborted();
         hotPages.set(key, blob);
         return blob;
       },
-      prefetch ? 3 : 0
+      priority,
+      onProgress
     );
   }
-  async read(page, signal, retry, priority) {
+  local(page, signal, priority) {
+    return share(
+      'local:' + pageKey(this.id, page),
+      signal,
+      (active, task) => this.read(page, active, task),
+      priority
+    );
+  }
+  async read(page, signal, priority) {
     // 只有 init 提供能力列表，后续的 context 只有主题等变动，不可据此关闭高速通道。
     const shared =
       (await window.ready)?.capabilities?.read_asset === true && typeof window.asako.readAsset === 'function';
     const chunk = (offset) => invoke({ op: 'chunk', ...this.id, page, offset }, { signal, priority });
-    const open = () => (shared ? invoke({ op: 'asset', ...this.id, page }, { signal, priority }) : chunk(0));
-    let data = retry ? null : await open();
-    const local = !!data;
-    if (!data) {
-      await this.download(page, signal, retry, priority);
-      data = await open();
-    }
-    if (!data) throw Error('未读到图片，请重试。');
+    let data = await (shared ? invoke({ op: 'asset', ...this.id, page }, { signal, priority }) : chunk(0));
+    if (!data) return null;
     const { mime, size, id } = data;
     const parts = [];
     try {
@@ -691,13 +969,14 @@ export class Book {
       if (shared) invoke({ op: 'release', id }, { priority: 1 }).catch(() => {});
     }
     signal.throwIfAborted();
-    if (local) track(this.item, this.id, page, size);
     return new Blob(parts, { type: mime });
   }
   async native(page, signal, span = prefs.nativeSize, galleryId) {
-    const have = new Set(await this.scan(signal));
+    // 已完成任务只发离线动作，交由脚本一次性校验全部文件。磁盘缺页也不能转为在线图集。
+    const offline = this.offline;
+    const have = offline ? null : new Set(await this.scan(signal));
     const pages = this.item.pages;
-    const full = have.size === pages && [...have].every((p) => p <= pages);
+    const full = offline || (have.size === pages && [...have].every((p) => p >= 1 && p <= pages));
     const dynamic = !full && span === 'all';
     const whole = full || dynamic;
     const start = whole ? 1 : page;
@@ -712,12 +991,13 @@ export class Book {
         .slice(0, 214)
         .join('') + range;
     const gallery = { op: 'gallery', ...this.id, start, count, page, title };
+    if (offline) return invoke({ ...gallery, offline: true, urls: [] }, { signal, timeoutMs: 160000 });
     if (galleryId) gallery.gallery_id = galleryId;
     if (dynamic) {
       // 只交已读目录里的 /s/ 页键，不提前拉后续目录或临时图片地址。
       if (!this.batch) this.index(await this.service.detail(this.item, 0, signal));
       const index = {};
-      for (const [n, url] of this.urls) index[n] = url.split('/s/')[1].split('/')[0];
+      for (const [n, { url }] of this.previews) index[n] = url.split('/s/')[1].split('/')[0];
       return invoke({ ...gallery, dynamic: true, batch: this.batch, index }, { signal });
     }
     const urls = [];
@@ -727,7 +1007,7 @@ export class Book {
   }
 }
 
-// 同一时间只下载一本，每张完成才记账。停止 / 断网 / 重启后先扫描磁盘再补缺页。
+// 同一时间只下载一本，每本限两路。停止 / 断网 / 重启后先扫描磁盘再补缺页。
 // queued 只代表这个标签的内存队列；从未把未完成的任务伪装成已经离线。
 export class Downloads {
   queue = [];
@@ -736,7 +1016,10 @@ export class Downloads {
     this.changed = changed;
   }
   includes(b) {
-    return this.active?.key === keyOf(b) || this.queue.some((v) => keyOf(v) === keyOf(b));
+    return (
+      (this.active?.key === keyOf(b) && !this.active.control.signal.aborted) ||
+      this.queue.some((v) => keyOf(v) === keyOf(b))
+    );
   }
   add(b, first = false) {
     if (this.includes(b)) return;
@@ -770,23 +1053,46 @@ export class Downloads {
       this.changed(item);
     };
     try {
-      const cached = new Set(await book.scan(signal));
+      const cached = new Set((await book.scan(signal)).filter((n) => n >= 1 && n <= item.pages));
       let done = cached.size;
       update({ done });
-      for (let p = 1; p <= item.pages; p++) {
-        if (cached.has(p)) continue;
-        await book.download(p, signal, false, 2, ({ received, total }) => {
-          task.progress = { received, total };
-          this.changed(item, true);
-        });
-        task.progress = null;
-        update({ done: ++done });
-        // 给前台翻页让出连接，也避免对源站形成突发请求。
-        if (done < item.pages) await new Promise((ok) => setTimeout(ok, 350));
-      }
+      let next = 1;
+      const inflight = new Map();
+      const aggregate = () => {
+        let received = 0,
+          total = 0,
+          speed = 0,
+          unknown = false;
+        for (const part of inflight.values()) {
+          received += part.received;
+          total += part.total;
+          speed += part.speed;
+          if (!part.total) unknown = true;
+        }
+        task.progress = inflight.size ? { received, total: unknown ? 0 : total, speed } : null;
+      };
+      const worker = async () => {
+        while (next <= item.pages) {
+          signal.throwIfAborted();
+          const p = next++;
+          if (cached.has(p)) continue;
+          // 低于当前页和预读，高于列表封面。每页成功后立即补位，不再固定等待。
+          await book.download(p, signal, false, 3.5, (progress) => {
+            inflight.set(p, progress);
+            aggregate();
+            this.changed(item, true);
+          });
+          inflight.delete(p);
+          aggregate();
+          update({ done: ++done });
+        }
+      };
+      await Promise.all([worker(), worker()]);
     } catch (e) {
       if (!signal.aborted && e.name !== 'AbortError') update({ error: e.message });
     } finally {
+      // 任一路失败都停止本任务的其余订阅，共用同一页的阅读器仍可继续。
+      task.control.abort();
       this.active = null;
       this.changed(item);
       this.run();

@@ -277,6 +277,52 @@ function parseList(root, url) {
   };
 }
 
+// 新版站点常把多格拼图写成 background: url(...) -100px 0 no-repeat。
+// 0 不必带 px；横纵位置可分开声明。读惰性模板内的样式，不把远端 CSS 挂到界面。
+function previewFrame(link, base) {
+  const img = link.querySelector('img');
+  const frames = [link, ...all(link, '[style]'), link.closest('.gdtm > div')].filter(Boolean);
+  const frame = frames.find((el) => background(attr(el, 'style')));
+  if (!frame)
+    return {
+      thumb: imageURL(imageSource(img), base),
+      width: count(attr(img, 'width')),
+      height: count(attr(img, 'height')),
+      offset: 0,
+      direct: true,
+    };
+  const raw = attr(frame, 'style');
+  const css = frame.style;
+  // 部分模板解析器不展开 background 简写，回退到此图自身的声明，不能误取宽度或高度。
+  const position =
+    css.backgroundPosition ||
+    raw.match(/(?:^|;)\s*background-position\s*:\s*([^;]+)/i)?.[1] ||
+    raw.match(/(?:^|;)\s*background\s*:\s*([^;]+)/i)?.[1]?.replace(/url\([^)]*\)/i, '');
+  const tokens =
+    position
+      ?.split('/')[0]
+      .match(/(?:^|\s)(?:-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|%)?|left|right|center|top|bottom)(?=\s|$)/gi)
+      ?.map((s) => s.trim()) || [];
+  const x = css.backgroundPositionX || tokens[0] || '0';
+  const y = css.backgroundPositionY || tokens[1] || '0';
+  const percent = (v) => (v.endsWith('%') ? parseFloat(v) : { right: 100, bottom: 100, center: 50 }[v]);
+  const px = (v) => (v?.endsWith('px') ? parseFloat(v) : 0);
+  const [sw, sh] = css.backgroundSize.split(/\s+/).map(px);
+  const width = px(css.width) || px(frame.parentElement?.style.width) || count(attr(img, 'width'));
+  const height = px(css.height) || px(frame.parentElement?.style.height) || count(attr(img, 'height'));
+  return {
+    thumb: imageURL(background(raw), base),
+    width,
+    height,
+    offset: px(x),
+    ...(px(y) && { offsetY: px(y) }),
+    ...(percent(x) && { xPercent: percent(x) }),
+    ...(percent(y) && { yPercent: percent(y) }),
+    ...(sw && { sheetWidth: sw }),
+    ...(sh && { sheetHeight: sh }),
+  };
+}
+
 function parsePreviews(root, base, gid) {
   const previews = new Map();
   for (const link of all(root, '#gdt a[href]')) {
@@ -286,18 +332,10 @@ function parsePreviews(root, base, gid) {
     const m = u?.pathname.match(/^\/s\/[a-z0-9]{10}\/(\d+)-([1-9]\d*)\/?$/i);
     if (!m || +m[1] !== gid || u.origin !== base || !Number.isSafeInteger(+m[2])) continue;
     const page = Number(m[2]);
-    const img = link.querySelector('img');
-    // 2024 年后的大图及拼接预览用内层 div 背景，旧版则是外层 div 或 img。
-    const frame = link.querySelector('div[style]') || link.closest('.gdtm > div') || img;
-    const style = attr(frame, 'style');
-    const xy = style.match(/(?:\)|background-position:)\s*(-?\d+)px\s+(-?\d+)px/i);
     previews.set(page, {
       page,
       url: base + u.pathname.replace(/\/$/, ''),
-      thumb: imageURL(background(style) || imageSource(img), base),
-      width: count(style.match(/(?:^|;)\s*width:\s*(\d+)px/i)?.[1] || attr(img, 'width')),
-      height: count(style.match(/(?:^|;)\s*height:\s*(\d+)px/i)?.[1] || attr(img, 'height')),
-      offset: xy ? Number(xy[1]) : 0,
+      ...previewFrame(link, base),
     });
   }
   return [...previews.values()].sort((a, b) => a.page - b.page);

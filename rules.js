@@ -21,13 +21,16 @@ export const ruleFields = {
   blockedIds: ['画廊', '每行一个画廊编号，两个站点均生效。'],
   block: ['综合关键词', '在标题、上传者和标签中查找。旧版屏蔽词保存在这里。'],
   blockedComments: ['评论', '每行一个评论关键词；以 @ 开头则屏蔽该用户的评论。'],
+  blockedCategories: ['分类', '勾选要隐藏的分类。它们在搜索、热门榜和云端收藏中都会被隐藏。'],
 };
 
 export function compileRules(prefs) {
-  const [tags, uploaders, titles, ids, words, comments] = Object.keys(ruleFields).map((k) =>
+  const [tags, uploaders, titles, ids, words, comments, categories] = Object.keys(ruleFields).map((k) =>
     rulesOf(prefs[k]),
   );
   const exact = new Set(tags);
+  const categoryKey = (s) => norm(s).replace(/[\s_-]/g, '');
+  const excluded = new Set(categories.map(categoryKey));
   const enabled = prefs.blockEnabled !== false;
   const has = (terms, field) => terms.length > 0 && terms.some((term) => field.includes(term));
   const tagHit = (raw) => {
@@ -38,6 +41,7 @@ export function compileRules(prefs) {
     needsTags: enabled && !!(tags.length || words.length),
     gallery(item) {
       if (!enabled) return false;
+      if (excluded.size && excluded.has(categoryKey(item.category))) return true;
       if (ids.includes(String(item.gid)) || uploaders.includes(norm(item.uploader))) return true;
       const values = item.tags || [];
       if (tags.length && values.some(tagHit)) return true;

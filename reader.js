@@ -9,6 +9,7 @@ const icons = {
   prev: 'm14 6-6 6 6 6',
   next: 'm10 6 6 6-6 6',
   more: 'm6 9 6 6 6-6',
+  thumbStrip: 'M2 5h20v14H2ZM2 14h20M7 14v5m5-5v5m5-5v5',
   auto: 'M7 4l12 8-12 8Z',
   pause: 'M8 5v14M16 5v14',
   plus: 'M5 12h14M12 5v14',
@@ -43,15 +44,21 @@ const controls = `
     ${segment(layouts)}
     <span class="er-line"></span>
     ${button('native', '用 Asako 看图器打开', icon('native') + '<span>用 Asako 看图器打开</span>')}
+    ${button('thumbStrip', '底栏缩略图 (T)')}
     ${button('mark', '添加书签 (B)')}
     ${button('more', '本书书签')}
     ${button('settings', '阅读设置与快捷键 (?)')}
     ${button('focus', '隐藏工具栏 (F)')}
   </div>
-  <div class="er-screen" tabindex="0" role="region" aria-label="画布，点击中间切换工具栏">
-    <div class="er-stage"></div>
+  <div class="er-viewport">
+    <div class="er-hold" aria-hidden="true"></div>
+    <div class="er-screen" tabindex="0" role="region" aria-label="画布，点击中间切换工具栏">
+      <div class="er-stage"></div>
+    </div>
   </div>
   <div class="er-bottom">
+    <div class="er-film" role="navigation" aria-label="缩略图导航" hidden><div></div></div>
+    <div class="er-peek" role="tooltip" hidden><span></span></div>
     <input class="er-track" type="range" min="1" aria-label="阅读进度">
     <div class="er-bar">
       <div class="er-nav">
@@ -85,9 +92,10 @@ const controls = `
     <label class="er-row">亮度 (%)<input type="range" min="40" max="100" data-r="brightness"><output></output></label>
     <label class="er-row">翻屏间隔 (秒)<input type="range" min="3" max="45" data-r="readSeconds"><output></output></label>
     <label class="er-row">条漫间距<input type="range" min="0" max="32" data-r="gap"><output></output></label>
-    <label class="er-row">预读页数<input type="range" min="0" max="5" data-r="preload"><output></output></label>
+    <label class="er-row">预读页数<input type="range" min="0" max="30" data-r="preload"><output></output></label>
     <div class="er-keys">
-      <span>翻页</span><span>← → / 点击两侧</span>
+      <span>翻页</span><span>滚轮 / ← → / 两侧</span>
+      <span>底栏缩略图</span><span>T</span>
       <span>显示或隐藏工具栏</span><span>F / 点击中间</span>
       <span>缩放与移动</span><span>Ctrl + 滚轮 / 拖动</span>
       <span>跳页 · 书签</span><span>G · B</span>
@@ -108,9 +116,201 @@ const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
 const estimate = { w: 1000, h: 1420 };
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+// 轨道浮标和底栏共用一小组缩略图。页码同步跟手，停留后才请求图片；
+// 两个入口只调用 preview，绝不为快速扫过的页码触发大图下载。
+function thumbnailRail({ find, on, active, pages, opt, slider, getThumbnail }) {
+  const film = find('.er-film'),
+    row = film.firstElementChild,
+    peek = find('.er-peek');
+  const cells = new Map(),
+    requests = new Map(),
+    urls = new Map();
+  let current,
+    hover,
+    timer,
+    frame,
+    disposed = false;
+  const position = (n) => (opt.rtl ? pages - n : n - 1);
+  function paint(node, n) {
+    if (node.querySelector('img') || !urls.get(n)) return;
+    const img = new Image();
+    img.alt = '';
+    img.draggable = false;
+    img.decoding = 'async';
+    img.src = urls.get(n);
+    img.onerror = () => img.remove();
+    node.prepend(img);
+  }
+  function visible() {
+    const list = [...cells.keys()].sort((a, b) => Math.abs(a - current) - Math.abs(b - current));
+    if (hover) list.unshift(hover);
+    return new Set(list);
+  }
+  function pump() {
+    if (!active() || !getThumbnail || disposed) return;
+    const wanted = visible();
+    // 只要浮标或底栏仍需某页，另一入口离开就不取消该请求。
+    for (const [n, ctl] of requests)
+      if (!wanted.has(n)) {
+        ctl.abort();
+        requests.delete(n);
+      }
+    for (const n of wanted) {
+      if (requests.size >= 3) break;
+      if (requests.has(n) || urls.has(n)) continue;
+      const ctl = new AbortController();
+      requests.set(n, ctl);
+      (async () => {
+        let blob;
+        try {
+          blob = await getThumbnail(n, { signal: ctl.signal });
+        } catch {
+          /* 没有可用缩略图时仍能读页码和直接跳转。 */
+        }
+        if (ctl.signal.aborted || disposed) return;
+        requests.delete(n);
+        urls.set(n, blob ? URL.createObjectURL(blob) : null);
+        if (hover === n) paint(peek, n);
+        if (cells.has(n)) paint(cells.get(n), n);
+        for (const [key, url] of urls) {
+          if (urls.size <= 64) break;
+          if (cells.has(key) || key === hover) continue;
+          if (url) URL.revokeObjectURL(url);
+          urls.delete(key);
+        }
+        if (!timer) pump();
+      })();
+    }
+  }
+  function queue(delay) {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      pump();
+    }, delay);
+  }
+  function clearPeek() {
+    if (!hover) return;
+    hover = 0;
+    peek.hidden = true;
+    peek.querySelector('img')?.remove();
+    queue(0);
+  }
+  function inspect(e) {
+    const r = slider.getBoundingClientRect();
+    // range 的两端是滑块的中心，减去两侧各半个滑块宽度才与实际落点一致。
+    const f = clamp((e.clientX - r.left - 6) / Math.max(1, r.width - 12), 0, 1);
+    const n = Math.round((opt.rtl ? 1 - f : f) * (pages - 1)) + 1;
+    if (n !== hover) {
+      hover = n;
+      peek.querySelector('img')?.remove();
+      peek.lastElementChild.textContent = `${n} / ${pages}`;
+      peek.hidden = false;
+      paint(peek, n);
+      queue(55);
+    }
+    const bounds = slider.parentElement.getBoundingClientRect();
+    const margin = peek.offsetWidth / 2 + 6;
+    peek.style.left = clamp(e.clientX - bounds.left, margin, bounds.width - margin) + 'px';
+  }
+  on(slider, 'pointermove', inspect);
+  on(slider, 'pointerenter', inspect);
+  on(slider, 'pointerleave', clearPeek);
+  on(slider, 'pointercancel', clearPeek);
+  on(slider, 'pointerup', (e) => {
+    if (e.pointerType !== 'mouse') clearPeek();
+  });
+
+  // 一万页也只给视口及前后各一格创建按钮。实际滚动坐标统一从左算，
+  // RTL 只镜像逻辑页号，不依赖各引擎对负 scrollLeft 的不同处理。
+  function render(center = false) {
+    const w = film.clientWidth,
+      pitch = parseFloat(getComputedStyle(film).getPropertyValue('--er-pitch'));
+    row.style.width = pages * pitch + 'px';
+    if (center && w) film.scrollLeft = (position(current) + 0.5) * pitch - w / 2;
+    const start = Math.max(0, Math.floor(film.scrollLeft / pitch) - 1);
+    const end = w ? Math.min(pages, Math.ceil((film.scrollLeft + w) / pitch) + 1) : 0;
+    for (const [n, node] of cells)
+      if (position(n) < start || position(n) >= end) {
+        cells.delete(n);
+        node.remove();
+      }
+    for (let i = start; i < end; i++) {
+      const n = opt.rtl ? pages - i : i + 1;
+      let node = cells.get(n);
+      if (!node) {
+        node = document.createElement('button');
+        node.type = 'button';
+        node.dataset.jump = n;
+        node.title = `第 ${n} 页`;
+        node.setAttribute('aria-label', node.title);
+        const caption = document.createElement('span');
+        caption.textContent = n;
+        node.append(caption);
+        cells.set(n, node);
+        row.append(node);
+        paint(node, n);
+      }
+      node.style.left = i * pitch + 'px';
+      if (n === current) node.setAttribute('aria-current', 'page');
+      else node.removeAttribute('aria-current');
+    }
+    queue(w ? 60 : 0);
+  }
+  on(
+    film,
+    'wheel',
+    (e) => {
+      if (e.ctrlKey || !e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      const delta = e.deltaY * (e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? film.clientWidth : 1);
+      film.scrollLeft += opt.rtl ? -delta : delta;
+    },
+    { passive: false }
+  );
+  on(
+    film,
+    'scroll',
+    () => {
+      if (!frame)
+        frame = requestAnimationFrame(() => {
+          frame = null;
+          render();
+        });
+    },
+    { passive: true }
+  );
+  const observer = new ResizeObserver(() => render(true));
+  observer.observe(film);
+  return {
+    follow(n, force = false) {
+      const changed = current !== n || film.hidden !== !opt.thumbStrip;
+      current = n;
+      film.hidden = !opt.thumbStrip;
+      if (changed || force) render(true);
+    },
+    clearPeek,
+    activity() {
+      if (active()) return queue(0);
+      clearPeek();
+      for (const ctl of requests.values()) ctl.abort();
+      requests.clear();
+    },
+    destroy() {
+      disposed = true;
+      observer.disconnect();
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      for (const ctl of requests.values()) ctl.abort();
+      for (const url of urls.values()) if (url) URL.revokeObjectURL(url);
+    },
+  };
+}
+
 /**
  * 接管独立的 root 容器，返回释放函数。调用方应在关闭、改读另一册前调用它。
- * load(page, {signal, retry, prefetch}) 返回 Promise<Blob>，负责具体站点和磁盘缓存；
+ * load(page, {signal, retry, prefetch, priority, onProgress}) 返回 Promise<Blob>，负责站点与磁盘缓存。
+ * preview(page, {signal}) 单独获取对应页的缩略图，不能用整页加载作为回退。
  * 这里负责取消、显示窗口、解码时机。saveSettings 只接收变化的字段。
  * progress / native 接收实际页码；toggleBookmark 返回操作后是否仍有书签。
  */
@@ -120,6 +320,7 @@ export function openReader({
   pages,
   start,
   load,
+  preview: getThumbnail,
   settings,
   saveSettings,
   progress,
@@ -135,11 +336,13 @@ export function openReader({
     fit: 'contain',
     paper: 'dark',
     gap: 0,
-    preload: 2,
+    preload: 5,
+    thumbStrip: false,
     readSeconds: 8,
     brightness: 100,
     ...settings,
   };
+  opt.preload = clamp(Math.round(opt.preload), 0, 30);
   const sliders = ['brightness', 'readSeconds', 'gap', 'preload'];
   const marked = new Set(bookmarks);
   const lifetime = new AbortController();
@@ -152,6 +355,7 @@ export function openReader({
   const ctl = Object.fromEntries([...view.querySelectorAll('[data-r]')].map((el) => [el.dataset.r, el]));
   const screen = find('.er-screen'),
     stage = find('.er-stage'),
+    hold = find('.er-hold'),
     slider = find('.er-track');
   const field = find('.er-number input'),
     options = find('.er-options'),
@@ -186,80 +390,183 @@ export function openReader({
     flashTimer = setTimeout(() => (flash.hidden = true), 1300);
   }
 
-  // 尺寸是长期可复用的少量数字；缓存只持有画面附近的压缩 Blob。
-  // 离开画面即释放 Image 和 object URL，避免长画廊常驻大量解码后的位图。
+  const rail = thumbnailRail({ find, on, active, pages, opt, slider, getThumbnail });
+  // 尺寸是长期可复用的少量数字。图片的三个生命周期相互独立：
+  // 磁盘预读最多 30 页，内存压缩图按字节裁剪，解码只针对当前画面及紧邻的下一组。
   const sizes = new Map(),
     cache = new Map();
   const size = (n) => sizes.get(n) || estimate;
+  const MiB = 1024 * 1024;
   function unmount(record) {
     record.node?.remove();
+    record.image?.removeAttribute('src');
     if (record.url) URL.revokeObjectURL(record.url);
-    record.node = record.url = record.drawn = null;
+    record.image = record.node = record.url = record.drawn = null;
     record.decoded = false;
   }
   function discard(n) {
     const record = cache.get(n);
     if (!record) return;
     cache.delete(n);
+    clearTimeout(record.stall);
     record.controller.abort();
     unmount(record);
   }
+
+  // 保留上一帧的原 DOM 及其 URL 所有权，不复制/重新编码图片。快速滚过多组
+  // 未完成的页面时，始终只保留一组真正显示过的图片；双页须整组就绪再交换。
+  const held = [];
+  function retainFrame() {
+    if (held.length || !visible.length || !visible.every((n) => cache.get(n)?.drawn)) return;
+    const left = screen.scrollLeft,
+      top = screen.scrollTop;
+    for (const n of visible) {
+      const record = cache.get(n);
+      const { node, url, drawn } = record;
+      node.style.transform = `translate(${drawn.x - left}px,${drawn.y - top}px)`;
+      node.removeAttribute('data-page');
+      node.dataset.previous = n;
+      hold.append(node);
+      held.push({ n, url });
+      record.image = record.node = record.url = record.drawn = null;
+      record.decoded = false;
+    }
+    view.classList.add('er-wait');
+  }
+  function releaseFrame() {
+    if (!held.length) return;
+    for (const { url } of held) URL.revokeObjectURL(url);
+    held.length = 0;
+    hold.replaceChildren();
+    view.classList.remove('er-wait');
+  }
   function request(n, prefetch = false, retry = false) {
     const controller = new AbortController();
-    const record = { controller, pending: true };
+    const record = { controller, pending: true, prefetch };
     cache.set(n, record);
+    // 只限制无进展等待，不把仍然持续传输的大图误判为超时。
+    function arm() {
+      clearTimeout(record.stall);
+      record.stall = setTimeout(() => {
+        record.pending = false;
+        if (record.prefetch) record.skipped = true;
+        else record.error = '已等待 60 秒，没有收到新数据。请检查连接后重试。';
+        controller.abort();
+        schedule();
+      }, 60000);
+    }
+    const onProgress = (data) => {
+      if (controller.signal.aborted || !record.pending) return;
+      if (data.received > (record.flow?.received || 0)) arm();
+      record.flow = data;
+      if (record.node) showFlow(record);
+    };
     async function fetchImage() {
+      arm();
       try {
-        record.blob = await load(n, { signal: controller.signal, retry, prefetch });
+        const blob = await load(n, {
+          signal: controller.signal,
+          retry,
+          prefetch,
+          onProgress,
+          priority: () => (record.prefetch ? 3 : 0),
+        });
+        if (controller.signal.aborted) return;
+        record.blob = blob;
       } catch (error) {
         if (controller.signal.aborted) return;
         if (!active()) {
           discard(n);
           return;
         }
-        // 预读失败不在后台重试，等翻到该页再正常请求一次。
-        if (prefetch) record.skipped = true;
-        else record.error = error?.message || '未能读取图片';
+        if (record.prefetch) record.skipped = true;
+        else
+          record.error = /timeout|timed out/i.test(error?.message)
+            ? '图片加载超时，请重试。'
+            : error?.message || '未能读取图片';
+      } finally {
+        clearTimeout(record.stall);
       }
       record.pending = false;
-      if (!controller.signal.aborted) schedule();
+      schedule();
     }
     fetchImage();
     return record;
+  }
+  function showFlow(record) {
+    const status = record.node.querySelector('.er-loading');
+    if (!status) return;
+    const { received, total, speed } = record.flow || {};
+    const meter = status.querySelector('progress');
+    const captions = status.querySelector('small');
+    const pct = status.querySelector('strong');
+    if (received == null) return;
+    const mb = (bytes) => (bytes / MiB).toFixed(2);
+    let line = `已收 ${mb(received)} MB`;
+    if (total > 0) {
+      meter.value = clamp(received / total, 0, 1);
+      pct.textContent = Math.floor(meter.value * 100) + '%';
+      line = `${mb(received)} / ${mb(total)} MB`;
+    } else {
+      meter.removeAttribute('value');
+      pct.textContent = '';
+    }
+    if (Number.isFinite(speed) && speed >= 0)
+      line += speed >= MiB ? ` · ${mb(speed)} MB/s` : ` · ${(speed / 1024).toFixed(1)} KB/s`;
+    captions.textContent = line;
+    status.classList.add('er-report');
   }
   function mount(n, record) {
     const node = document.createElement('div');
     node.className = 'er-page';
     node.dataset.page = n;
-    node.innerHTML = `<div class="er-loading" role="status">第 ${n} 页</div>`;
+    if (!record.decoded) {
+      node.innerHTML = `<div class="er-loading" role="status"><div>正在加载第 ${n} 页<strong></strong></div><progress max="1"></progress><small></small></div>`;
+      if (held.length)
+        node.querySelector('small').textContent = `当前画面：第 ${held.map((x) => x.n).join('–')} 页`;
+    }
     record.node = node;
+    if (record.decoded) reveal(record);
+    else if (record.flow) showFlow(record);
     stage.append(node);
+  }
+  function reveal(record) {
+    record.node.classList.add('er-ready');
+    record.node.replaceChildren(record.image);
   }
   function paint(n, record) {
     const { node, error, blob } = record;
     if (error) {
-      if (node.classList.contains('er-error')) return;
+      if (!node || node.classList.contains('er-error')) return;
       node.classList.add('er-error');
       node.innerHTML = `<div>第 ${n} 页暂时无法显示<p></p>${button('retry', '重试', icon('retry') + '重试')}</div>`;
       node.querySelector('p').textContent = error;
     } else if (blob && !record.url) {
-      const img = new Image();
+      const img = (record.image = new Image());
       img.alt = `第 ${n} 页`;
       img.draggable = false;
       img.decoding = 'async';
       img.src = record.url = URL.createObjectURL(blob);
-      // 解码时可能已跳页、换布局或退出；检查挂载的节点，而不只是检查页码。
       img.decode().then(
         () => {
-          if (record.node !== node) return;
+          if (record.image !== img) return;
           sizes.set(n, { w: img.naturalWidth, h: img.naturalHeight });
           record.decoded = true;
-          node.replaceChildren(img);
-          // 未知高度替换成实高时锁住视口顶部，否则宽高比变化会使首行滑出屏幕。
-          arrange(anchor(width / 2, 0));
+          if (!record.node && img.naturalWidth * img.naturalHeight > 8_000_000) {
+            // 超大原图只保留尺寸和压缩数据，不长时间占用预热位图内存。
+            record.cold = true;
+            unmount(record);
+          }
+          if (record.node) reveal(record);
+          if (record.node || (strip() && boxes.has(n))) {
+            // 补齐宽高时固定视口顶部的实际像素，而非按比例搬动已经读过的行。
+            const a = anchor(width / 2, 0);
+            if (a && a.n === n && strip()) a.v *= boxes.get(n).h / ((boxes.get(n).w * size(n).h) / size(n).w);
+            arrange(a);
+          }
         },
         () => {
-          if (record.node !== node) return;
+          if (record.image !== img) return;
           record.error = '图片损坏或格式不支持，请重新加载。';
           paint(n, record);
           schedule();
@@ -267,13 +574,12 @@ export function openReader({
       );
     }
   }
-  // 长图/宽度适配可能数倍于屏幕；加载和重试必须在视口里，不应藏到长图中段。
-  // 真图按完整尺寸定位，滚动时仅移动原生滚动容器，不逐帧修改每一张图片。
   function place(rec, box) {
     if (rec.drawn === box) return;
     let { x, y, w, h } = box;
     if (rec.decoded) rec.drawn = box;
     else {
+      // 状态框始终在可见区。按实际宽高裁剪会让放大的长图提示跑到屏幕外。
       const left = screen.scrollLeft,
         top = screen.scrollTop;
       const right = Math.min(left + width, x + w),
@@ -282,6 +588,13 @@ export function openReader({
       y = Math.max(top, y);
       w = Math.max(0, right - x);
       h = Math.max(0, bottom - y);
+      if (!strip()) {
+        const cols = spread(page, pages, opt).length;
+        w = width / cols;
+        h = height;
+        x = left + [...boxes.keys()].indexOf(+rec.node.dataset.page) * w;
+        y = top;
+      }
     }
     const style = rec.node.style;
     style.width = w + 'px';
@@ -289,11 +602,9 @@ export function openReader({
     style.transform = `translate(${x}px, ${y}px)`;
   }
 
-  // 显示优先、预读串行。快速掠过的页面不触发后续预读；配额不足也不会循环重试。
   let visible = [],
     prefetchReady = false;
   function populate(numbers) {
-    if (!active()) return;
     const first = numbers[0],
       last = numbers.at(-1);
     if (visible[0] !== first || visible.at(-1) !== last) {
@@ -303,58 +614,73 @@ export function openReader({
       prefetchTimer = setTimeout(() => {
         prefetchReady = true;
         schedule();
-      }, 180);
+      }, 160);
     }
-    let retained = 0,
-      pending = 0,
-      failed = false;
+    const warm = Math.min(opt.preload, opt.layout === 'double' ? 2 : 1);
+    let pending = 0,
+      visiblePending = 0,
+      failed = false,
+      retained = 0;
     for (const [n, rec] of cache) {
       if (n < first || n > last) {
         if (
           n < first - 2 ||
           n > last + opt.preload ||
           rec.error ||
-          (rec.pending && (rec.node || n < first)) ||
-          (n < first && rec.blob?.size > 16 * 1024 * 1024)
+          (rec.pending && (rec.node || n < first))
         ) {
           discard(n);
           continue;
         }
-        if (rec.node) unmount(rec);
+        // 条漫在接缝处来回滚动时不反复解码上一页。仅保留一张普通尺寸的
+        // 位图，避免长条原图或打开超高预读页数使解码内存不断增长。
+        if (strip() && warm && n === first - 1 && rec.decoded && size(n).w * size(n).h <= 8_000_000) {
+          rec.node?.remove();
+          rec.node = rec.drawn = null;
+        } else if (rec.node || (rec.url && (n < first || n > last + warm))) unmount(rec);
+        if (rec.blob && !rec.url && retained + rec.blob.size > 40 * MiB) {
+          // Book 已将整页放入本机缓存。只记住预读已完成，真正翻到时再按需取回。
+          rec.blob = null;
+          rec.staged = true;
+        }
         retained += rec.blob?.size || 0;
       }
-      if (rec.pending) pending++;
+      if (rec.pending) {
+        pending++;
+        if (n >= first && n <= last) visiblePending++;
+      }
       if (rec.skipped) failed = true;
     }
-    // 可见图优先，每次最多同时传输两张。
     for (const n of numbers) {
       let rec = cache.get(n);
-      if (rec?.skipped) {
+      if (rec?.skipped || rec?.staged) {
         discard(n);
         rec = null;
       }
-      if (!rec && pending < 2) {
+      // 两个预读请求在途时，也不能让新跳转的可见页等它们结束。
+      if (!rec && visiblePending < 2) {
         rec = request(n);
+        visiblePending++;
         pending++;
       }
       if (!rec) continue;
+      rec.prefetch = false;
       if (!rec.node) mount(n, rec);
       place(rec, boxes.get(n));
       paint(n, rec);
     }
-    if (
-      !prefetchReady ||
-      pending ||
-      failed ||
-      retained > 32 * 1024 * 1024 ||
-      numbers.some((n) => cache.get(n)?.error)
-    )
-      return;
+    if (held.length && numbers.every((n) => cache.get(n)?.decoded)) releaseFrame();
+    if (!prefetchReady || failed || numbers.some((n) => !cache.get(n)?.decoded)) return;
+    // 普通画质长距离预读允许两页并行；小范围或原图只取一页，避免挤占当前页带宽。
+    // 只有下一组可提前解码，长书其余几十页只留压缩数据。
+    const slots = opt.preload >= 4 && !opt.original ? 2 : 1;
     for (let n = last + 1; n <= Math.min(last + opt.preload, pages); n++) {
-      if (!cache.has(n)) {
-        request(n, true);
-        break;
+      let rec = cache.get(n);
+      if (!rec && pending < slots) {
+        rec = request(n, true);
+        pending++;
       }
+      if (rec?.blob && !rec.cold && n <= last + warm && rec.blob.size < 8 * MiB) paint(n, rec);
     }
   }
 
@@ -503,6 +829,7 @@ export function openReader({
     ctl.mark.title = label;
     if (lastPage !== page) {
       lastPage = page;
+      rail.follow(page);
       progress(page);
     }
   }
@@ -512,6 +839,8 @@ export function openReader({
     view.classList.toggle('er-strip', strip());
     view.classList.toggle('er-rtl', opt.rtl);
     slider.dir = opt.rtl ? 'rtl' : 'ltr';
+    press('thumbStrip', opt.thumbStrip);
+    rail.follow(page, true);
     for (const [id] of layouts) press(id, opt.layout === id);
     for (const [id] of papers) press(id, opt.paper === id);
     for (const id of ['rtl', 'soloCover']) ctl[id].checked = opt[id];
@@ -526,15 +855,22 @@ export function openReader({
     saveSettings(patch);
   }
   function go(n) {
+    brake();
+    if (!strip() && spread(page, pages, opt)[0] !== spread(n, pages, opt)[0]) retainFrame();
     page = clamp(Math.round(n), 1, pages);
     resetZoom(strip() ? zoom : 1);
     arrange();
   }
-  function turn(direction) {
-    const range = spread(page, pages, opt);
-    const next = direction > 0 ? range.at(-1) + 1 : range[0] - 1;
-    if (next < 1 || next > pages) return say(next < 1 ? '已是第一页' : '已是最后一页');
-    go(spread(next, pages, opt)[0]);
+  function turn(direction, steps = 1) {
+    const first = spread(page, pages, opt)[0];
+    const double = opt.layout === 'double';
+    const solo = double && opt.soloCover;
+    // 快速合包滚轮只请求最终一组，跨过单独封面时修正首组的步长。
+    const target =
+      first + direction * steps * (double ? 2 : 1) - (solo && first === 1 && direction > 0 ? 1 : 0);
+    const next = spread(clamp(target, 1, pages), pages, opt)[0];
+    if (next === first) return say(direction < 0 ? '已是第一页' : '已是最后一页');
+    go(next);
   }
   function mark() {
     const saved = toggleBookmark(page);
@@ -565,6 +901,7 @@ export function openReader({
   }
   function hiding(state) {
     popup();
+    rail.clearPeek();
     view.classList.toggle('er-quiet', state);
     focus();
   }
@@ -575,12 +912,13 @@ export function openReader({
     zoom = targetZoom = value;
   }
   function magnify(factor, dx, dy) {
+    brake();
     cancelAnimationFrame(zoomFrame);
     targetZoom = clamp(targetZoom * factor, 0.25, 8);
     const a = anchor(dx, dy);
     let t = performance.now();
     function tick(now) {
-      const residual = (targetZoom - zoom) * Math.exp(-Math.max(0, now - t) / 45);
+      const residual = (targetZoom - zoom) * Math.exp(-Math.max(0, now - t) / 55);
       zoom = reduced() || Math.abs(residual) < 0.002 ? targetZoom : targetZoom - residual;
       t = now;
       arrange(a);
@@ -594,6 +932,7 @@ export function openReader({
     arrange(a);
   }
   function layout(id) {
+    releaseFrame();
     change({ layout: id });
     resetZoom();
     go(page);
@@ -646,6 +985,7 @@ export function openReader({
   const actions = {
     back: close,
     native: () => native(page),
+    thumbStrip: () => change({ thumbStrip: !opt.thumbStrip }),
     mark,
     more: () => popup(marks),
     auto: () => setAuto(!auto),
@@ -727,6 +1067,7 @@ export function openReader({
   const quiet = () => view.classList.contains('er-quiet');
   const flip = (i) => turn(opt.rtl ? -i : i);
   function vertical(sign, screenful) {
+    brake();
     if (strip() || (sign > 0 ? screen.scrollTop < extentH - height - 1 : screen.scrollTop > 1)) {
       screen.scrollBy({
         top: sign * (screenful ? height * 0.88 : 75),
@@ -758,7 +1099,7 @@ export function openReader({
     if (e.key === 'Tab' && quiet()) hiding(false);
     if (e.target.closest('input, button') || (e.ctrlKey && !['+', '=', '-', '0', '1', '2'].includes(e.key)))
       return;
-    if (e.repeat && ['a', 'b', 'f', '?'].includes(e.key.toLowerCase())) return;
+    if (e.repeat && ['a', 'b', 'f', 't', '?'].includes(e.key.toLowerCase())) return;
     const keys = {
       arrowright: () => flip(1),
       arrowleft: () => flip(-1),
@@ -778,6 +1119,7 @@ export function openReader({
       3: () => layout('strip'),
       a: actions.auto,
       b: mark,
+      t: actions.thumbStrip,
       w: actions.width,
       g: () => {
         hiding(false);
@@ -795,38 +1137,92 @@ export function openReader({
     action();
   });
 
-  // 普通滚轮优先滚动长图；只有到达上下边界后的一次新手势才翻页，
-  // 防止精密触控板的惯性余量把下一页也带走。
+  // 对齐 Asako 1.6 的 picture/view.rs 和 motion.rs：
+  // 单双页把高精度输入累计成整格，反向立即清尾；长条模式按 50ms 时间常数
+  // 追赶累计距离。剩余量是“还要走几像素”，虚拟窗口换原点时不改变它。
   let wheelAt = 0,
     wheelSum = 0,
-    lockUntil = 0;
+    motionFrame = 0,
+    distance = 0,
+    tickAt = 0;
+  const samples = [];
+  function brake() {
+    cancelAnimationFrame(motionFrame);
+    motionFrame = distance = 0;
+    samples.length = 0;
+  }
+  function glide(now) {
+    motionFrame = 0;
+    if (!active()) return brake();
+    const dt = Math.max(0, now - tickAt);
+    const step = reduced() || Math.abs(distance) < 2 ? distance : distance * (1 - Math.exp(-dt / 50));
+    if (Math.abs(step) >= 0.5 || Math.abs(distance) < 2) {
+      const actual = screen.scrollTop;
+      screen.scrollBy(0, step);
+      const moved = screen.scrollTop - actual;
+      if (moved) tickAt = Math.max(now, tickAt);
+      distance -= moved;
+      const edge =
+        distance > 0
+          ? boxes.has(pages) && screen.scrollTop >= extentH - height - 1
+          : boxes.has(1) && screen.scrollTop <= 1;
+      if (edge || Math.abs(distance) <= 0.5 || (!moved && Math.abs(distance) < 2) || distance * moved < 0)
+        distance = 0;
+      update();
+    }
+    if (distance) motionFrame = requestAnimationFrame(glide);
+  }
+  function roll(count, now) {
+    if (distance * count < 0 || (samples.at(-1)?.count || 0) * count < 0) brake();
+    while (samples.length && now - samples[0].at > 120) samples.shift();
+    const recent = samples.reduce(
+      (s, v) => s + (now > v.at ? Math.abs(v.count) * (1 - (now - v.at) / 120) : 0),
+      0
+    );
+    samples.push({ at: now, count });
+    const fast = Math.max(0, recent / 0.06 - 6);
+    const boost = 1 + (0.6 * fast ** 2) / (fast ** 2 + 400);
+    distance += count * clamp(height * 0.145, 96, 132) * boost;
+    if (!motionFrame) {
+      tickAt = now;
+      motionFrame = requestAnimationFrame(glide);
+    }
+  }
   on(
     screen,
     'wheel',
     (e) => {
       setAuto(false);
-      const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1);
+      if (!e.deltaY || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const dy = e.deltaY;
+      // WebView2 不提供 Windows 每格行数。识别常见的 100/120px 鼠标刻度及合包，
+      // 其余像素输入按原生看图器的 80px 一页累计；条漫保留触控板的原始像素和惯性。
+      const unit = dy % 100 === 0 ? 100 : dy % 120 === 0 ? 120 : 0;
+      const count = e.deltaMode === 1 ? dy / 3 : e.deltaMode === 2 ? dy : dy / (unit || 80);
       if (e.ctrlKey) {
         e.preventDefault();
         const bounds = screen.getBoundingClientRect();
-        magnify(Math.exp(-clamp(dy, -240, 240) * 0.002), e.clientX - bounds.left, e.clientY - bounds.top);
+        magnify(2 ** (-clamp(count, -5, 5) / 4.6), e.clientX - bounds.left, e.clientY - bounds.top);
         return;
       }
-      if (strip() || !dy || Math.abs(e.deltaX) > Math.abs(dy)) return;
       const now = performance.now();
-      if (now - wheelAt > 150 || Math.sign(wheelSum) !== Math.sign(dy)) wheelSum = 0;
-      wheelAt = now;
-      if (dy < 0 ? screen.scrollTop > 1 : screen.scrollTop + height < extentH - 1) {
-        lockUntil = now + 130;
+      if (strip()) {
+        if (!e.deltaMode && !unit) {
+          brake();
+          return;
+        }
+        e.preventDefault();
+        roll(count, now);
         return;
       }
       e.preventDefault();
-      if (now < lockUntil) return;
-      wheelSum += dy;
-      if (Math.abs(wheelSum) >= 48) {
-        turn(Math.sign(wheelSum));
-        wheelSum = 0;
-        lockUntil = now + 230;
+      if (now - wheelAt > 300 || wheelSum * count < 0) wheelSum = 0;
+      wheelAt = now;
+      wheelSum += count;
+      const steps = Math.trunc(wheelSum);
+      if (steps) {
+        wheelSum -= steps;
+        turn(Math.sign(steps), Math.abs(steps));
       }
     },
     { passive: false }
@@ -845,6 +1241,7 @@ export function openReader({
     };
   }
   on(screen, 'pointerdown', (e) => {
+    brake();
     if (e.button !== 0 || e.target.closest('button')) return;
     if (!options.hidden || !marks.hidden) {
       popup();
@@ -902,8 +1299,10 @@ export function openReader({
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) on(screen, name, release);
   on(screen, 'scroll', schedule, { passive: true });
   function activity() {
+    rail.activity();
     if (active()) schedule();
     else {
+      brake();
       setAuto(false);
       for (const [n, rec] of cache) if (rec.pending && !visible.includes(n)) discard(n);
     }
@@ -912,7 +1311,8 @@ export function openReader({
   on(document, 'visibilitychange', activity);
   const host = window.chrome?.webview;
   function context({ data }) {
-    if (data.type !== 'context' || typeof data.immersive !== 'boolean' || data.immersive === immersive) return;
+    if (data.type !== 'context' || typeof data.immersive !== 'boolean' || data.immersive === immersive)
+      return;
     immersive = data.immersive;
     hiding(immersive);
   }
@@ -929,6 +1329,9 @@ export function openReader({
   observer.observe(screen);
   return () => {
     lifetime.abort();
+    brake();
+    rail.destroy();
+    releaseFrame();
     host?.removeEventListener('message', context);
     observer.disconnect();
     cancelAnimationFrame(frame);

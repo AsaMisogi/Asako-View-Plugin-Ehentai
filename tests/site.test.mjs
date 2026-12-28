@@ -150,6 +150,28 @@ test('旧图集缩略图与无标签画廊', async () => {
   assert.deepEqual(d.tags, []);
 });
 
+test('拼图预览：新版无单位零、纵向定位、背景分拆声明与旧版外层裁切', async () => {
+  const gallery =
+    '<h1 id=gn>测试</h1><p class=gpc>Showing 1 - 5 of 5 images</p><div id=gdt>' +
+    '<a href="/s/9876543210/42-1"><div style="width:100px;height:150px;background:url(/t/s.jpg) 0 0 no-repeat"></div></a>' +
+    '<a href="/s/9876543210/42-2"><div style="margin:0"><div style="width:100px;height:150px;background:url(/t/s.jpg) -100px 0 no-repeat"></div></div></a>' +
+    '<a href="/s/9876543210/42-3"><div style="width:100px;height:150px;background-position: 0 -150px; background-image:url(/t/s.jpg)"></div></a>' +
+    '<a href="/s/9876543210/42-4" style="width:100px;height:150px;background:url(/t/s.jpg) no-repeat -100px -150px"></a>' +
+    '<div class=gdtm><div style="width:100px;height:150px;background:url(/t/s.jpg) -200px 0"><a href="/s/9876543210/42-5"><img src="/img/blank.gif"></a></div></div></div>';
+  const { previews } = await site(gallery).detail(ref);
+  assert.deepEqual(
+    previews.map((b) => [b.page, b.offset, b.offsetY || 0]),
+    [
+      [1, 0, 0],
+      [2, -100, 0],
+      [3, 0, -150],
+      [4, -100, -150],
+      [5, -200, 0],
+    ]
+  );
+  assert.ok(previews.every((b) => b.width === 100 && b.height === 150 && b.thumb === eh + '/t/s.jpg'));
+});
+
 test('无结果与站点异常不是同一个状态', async () => {
   assert.equal((await site('<p>No hits found</p>').list()).items.length, 0);
   await assert.rejects(site('<html><title>Just a moment...</title></html>').list(), /验证/);
