@@ -1415,7 +1415,7 @@ function downloadLocation() {
   const pathLabel = h('span', 'folder-path', '正在读取下载路径…');
   const hint = h('small', 'muted');
   const controls = buttons();
-  box.append(pathLabel, controls, hint);
+  box.append(h('span', 'muted', '默认位置'), pathLabel, controls, hint);
   const change = async (op) => {
     for (const b of controls.children) b.disabled = true;
     try {
@@ -1423,9 +1423,10 @@ function downloadLocation() {
       if (!dir) return;
       pathLabel.textContent = dir.path;
       pathLabel.title = dir.path;
+      box.dataset.custom = String(dir.custom);
       hint.textContent = dir.custom
-        ? '整本下载后另存一份到这里，插件仍保留离线文件。旧书可在下载管理中另存。'
-        : '当前使用插件本地目录。选定其他文件夹后，后续下载会按书名单独保存一份。';
+        ? '新下载按书名建文件夹，直接在这里保存和阅读。更改路径不会移动已有下载。'
+        : '新下载保存在插件目录。可选择默认文件夹，也可以在下载按钮旁选「另存为」。';
       controls.replaceChildren(
         btn('选择文件夹', 'folder', () => change('chooseDownloadDir'), 'outline'),
         btn('打开目录', 'open', () => attempt(() => invoke({ op: 'openDir' })), 'link'),
@@ -1445,7 +1446,7 @@ function downloadLocation() {
   return box;
 }
 
-const exporting = new Set();
+const moving = new Set();
 function folderArgs(b) {
   return { prefix: keyOf(b), original: !!record(b).job?.original };
 }
@@ -1468,28 +1469,48 @@ function repairBook(b, button) {
     toast('已加入队列，补全缺少的 ' + (b.pages - count) + ' 页');
   }, button);
 }
-async function saveCopy(b, manual = false) {
+// 只在用户确认后迁移旧版或默认目录里的书。新的下载从第一页起直写，
+// 不经过这个操作。移动期间不允许删除任务或再启动同一本书。
+function moveBook(b) {
   const key = keyOf(b);
-  if (exporting.has(key)) return;
-  exporting.add(key);
-  downloadUpdate(b);
-  let error = null;
-  try {
-    const result = await invoke(
-      { op: 'exportBook', ...folderArgs(b), title: titleOf(b), count: b.pages },
-      { timeoutMs: 300000, priority: 2 },
+  const book = new Book(b);
+  return attempt(async () => {
+    const dir = await invoke({ op: 'downloadDir' });
+    if (!dir.custom) throw Error('请先选择下载文件夹。');
+    const move = btn(
+      '移动',
+      'folder',
+      (e) =>
+        attempt(async () => {
+          if (moving.has(key) || tasks.includes(b) || !record(b).job || book.external) return;
+          // 用户确认后切回任务行显示进度，避免完成时关闭之后新开的弹窗。
+          dismiss();
+          moving.add(key);
+          downloadUpdate(b);
+          try {
+            const result = await book.prepare(undefined, true);
+            toast('现在直接从这里阅读：' + result.path);
+          } finally {
+            moving.delete(key);
+            downloadUpdate(b);
+          }
+        }, e.currentTarget),
+      'primary',
     );
-    if (result?.custom) toast('已保存到 ' + result.path);
-    else if (manual) toast('请先在下载路径中选择文件夹。');
-  } catch (e) {
-    error = errorText(e);
-    toast('本机下载已完成，另存失败：' + error);
-  } finally {
-    const { job } = record(b);
-    if (job && (job.exportError || error)) patchBook(b, { job: { ...job, exportError: error } });
-    exporting.delete(key);
-    downloadUpdate(b);
-  }
+    modal(
+      '移动这本书？',
+      h(
+        'div',
+        'stack',
+        h('strong', '', titleOf(b)),
+        h('span', 'folder-path', dir.path),
+        h('p', 'muted', '移动后直接从目标文件夹阅读，不再保留插件内的原件。请先关闭正在看这本书的窗口。'),
+        !record(b).job?.storage &&
+          h('p', 'muted', '如果旧版另存过这本书，请选当时的上级目录。只有内容一致才会合并。'),
+      ),
+      [btn('取消', null, dismiss), move],
+    );
+  });
 }
 function jobLine(b) {
   const el = h('div', 'job');
@@ -1538,7 +1559,13 @@ function updateJob(b, el) {
         job.done + ' / ' + b.pages,
         job.original ? '原图优先' : '标准',
         transfer,
-        exporting.has(keyOf(b)) ? '正在另存…' : job.exportError && '另存失败：' + job.exportError,
+        moving.has(keyOf(b))
+          ? '正在移动…'
+          : job.storage === 'external'
+            ? '自选目录'
+            : job.storage === 'new'
+              ? active && '准备目录中'
+              : '插件目录',
       ),
     ),
   );
@@ -1557,10 +1584,12 @@ function jobActions(b, container) {
           () => (pending ? tasks.pause(b) : tasks.add(b)),
           'outline',
         ),
+    ...(j.storage !== 'new' ? [btn('', 'folder', () => openBookFolder(b), 'outline', '打开所在目录')] : []),
     ...(j.done === b.pages
       ? [
-          btn('', 'folder', () => openBookFolder(b), 'outline', '打开所在目录'),
-          btn('', 'copy', () => saveCopy(b, true), '', j.exportError ? '重试另存' : '另存到下载目录'),
+          ...(j.storage === 'external'
+            ? []
+            : [btn('', 'move', () => moveBook(b), 'move-download', '移动到下载目录')]),
           btn('', 'refresh', (e) => repairBook(b, e.currentTarget), '', '检查并补全缺页'),
         ]
       : []),
@@ -1583,9 +1612,11 @@ function jobActions(b, container) {
       'trash',
       () =>
         confirm(
-          '删除本书的下载？',
-          '会移除插件内的图片缓存和离线文件。另存到自选目录的副本、收藏、阅读进度和书签不变。',
-          '删除',
+          j.storage === 'external' ? '移除下载记录？' : '删除本书的下载？',
+          j.storage === 'external'
+            ? '只移除插件中的任务和缓存，不删除自选目录里的图片。可用 Asako 直接打开它们。'
+            : '会移除插件内的图片缓存和离线文件。自选目录里的图片、收藏、阅读进度和书签不变。',
+          j.storage === 'external' ? '移除记录' : '删除',
           async () => {
             tasks.pause(b);
             await invoke({ op: 'remove', prefix: keyOf(b) });
@@ -1597,18 +1628,11 @@ function jobActions(b, container) {
       '删除下载',
     ),
   );
-  if (exporting.has(keyOf(b))) {
-    for (const button of container.querySelectorAll('[aria-label="删除下载"],[aria-label*="另存"]'))
-      button.disabled = true;
+  if (moving.has(keyOf(b))) {
+    for (const button of container.querySelectorAll('button')) button.disabled = true;
   }
 }
 function downloadUpdate(b, progressOnly) {
-  const task = tasks.active;
-  // 每个完成的任务只触发一次。老版本下载不自动导出，切换页面也不触发重复复制。
-  if (!progressOnly && task?.key === keyOf(b) && !task.exportStarted && record(b).job?.done === b.pages) {
-    task.exportStarted = true;
-    saveCopy(b);
-  }
   const el = $('#progress-' + keyOf(b));
   if (el) updateJob(b, el);
   if (progressOnly) return;
@@ -1634,24 +1658,91 @@ function downloadUpdate(b, progressOnly) {
 function downloadLabel(b, act) {
   const job = record(b).job;
   const done = job?.done === b.pages;
-  act.replaceChildren(icon(done ? 'tick' : 'down'), done ? '已下载' : job ? '管理下载' : '下载');
+  const label = done ? '已下载' : job ? '管理下载' : '下载';
+  act.replaceChildren(icon(done ? 'tick' : 'down'), label);
+  act.title = job ? '下载管理' : '下载到默认目录';
+  act.setAttribute('aria-label', label);
+  act.nextElementSibling.hidden = !!job;
 }
 function downloadButton(b) {
-  const act = btn(
-    '下载',
-    null,
-    () => {
-      if (record(b).job) return go(path('downloads'));
-      tasks.add(b);
-      toast('已加入下载队列');
-      if (!$('#progress-' + keyOf(b))) act.closest('.synopsis').append(jobLine(b));
-    },
-    'outline',
-    '下载管理',
-  );
+  // 默认和「另存为」只在入队前的选址步骤不同。选址成功才创建任务，
+  // 不临时切换全局设置，避免同时启动的其他书被下载到错误的目录。
+  const act = btn('下载', null, () => start(false), 'outline');
   act.id = 'download-book';
+  const more = btn('', 'caret', null, 'outline', '更多下载选项');
+  more.setAttribute('aria-haspopup', 'menu');
+  more.setAttribute('aria-expanded', 'false');
+  const save = btn('另存为…', 'folder', () => start(true));
+  save.setAttribute('role', 'menuitem');
+  const menu = h('div', 'download-menu', save);
+  menu.popover = 'auto';
+  menu.id = 'download-options';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', '下载选项');
+  more.setAttribute('aria-controls', menu.id);
+  const group = h('div', 'download-split', act, more, menu);
+  const close = () => {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+  };
+  // 用浏览器的触发按钮处理二次点击与点外关闭；若手动切换，点箭头时
+  // 浏览器会先在 pointerdown 关菜单、随后 click 又将它重新打开。
+  more.popoverTargetElement = menu;
+  menu.onbeforetoggle = (e) => {
+    more.setAttribute('aria-expanded', String(e.newState === 'open'));
+    if (e.newState === 'open') requestAnimationFrame(position);
+  };
+  function position() {
+    if (!menu.matches(':popover-open')) return;
+    const r = group.getBoundingClientRect();
+    const top = r.bottom + 6;
+    menu.style.left =
+      Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, r.right - menu.offsetWidth)) + 'px';
+    menu.style.top =
+      (top + menu.offsetHeight < innerHeight - 8 ? top : Math.max(8, r.top - menu.offsetHeight - 6)) + 'px';
+    save.focus({ preventScroll: true });
+  }
+  more.onkeydown = (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      menu.showPopover();
+    }
+  };
+  menu.onkeydown = (e) => {
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.stopPropagation();
+      close();
+      more.focus({ preventScroll: true });
+    }
+  };
+  const { signal } = scope;
+  page.addEventListener('scroll', close, { signal });
+  window.addEventListener('resize', close, { signal });
+  signal.addEventListener('abort', close, { once: true });
+  function start(choose) {
+    close();
+    if (record(b).job) return go(path('downloads'));
+    return attempt(async () => {
+      const original = prefs.original;
+      more.disabled = true;
+      try {
+        if (choose) {
+          const dir = await invoke(
+            { op: 'chooseBookDir', prefix: keyOf(b), original },
+            { timeoutMs: 300000 },
+          );
+          if (!dir) return;
+          if (record(b).job) return toast('这本书已在下载列表中');
+        }
+        tasks.add(b, false, original);
+        toast('已加入下载队列');
+        if (!$('#progress-' + keyOf(b))) act.closest('.synopsis')?.append(jobLine(b));
+      } finally {
+        more.disabled = false;
+      }
+    }, act);
+  }
   downloadLabel(b, act);
-  return act;
+  return group;
 }
 
 // 插件阅读器与原生图集共用书页索引。已收齐的本地图集无需解析任何 /s/。
@@ -1712,7 +1803,11 @@ function native(book, page) {
   const offline = record(b).job?.done === b.pages;
   // 动态回调只绑定宿主会话，不能继承此标签的临时 Cookie 或给原图入口手填 Cookie。
   const dynamic =
-    context?.capabilities?.dynamic_gallery === true && !isManual() && !book.id.original && b.pages <= 10000;
+    context?.capabilities?.dynamic_gallery === true &&
+    !isManual() &&
+    !book.id.original &&
+    !book.external &&
+    b.pages <= 10000;
   const heading = offline ? '用 Asako 打开整本' : '用 Asako 看图器打开';
   const start = input('起始页', String(page), 'number');
   start.min = 1;
@@ -1724,8 +1819,13 @@ function native(book, page) {
     ? ownedGalleries
       ? '翻页时优先读取本地缓存，缺页才联网。'
       : '整本模式翻到哪页才加载哪页。分段打开可优先使用已缓存的图片。'
-    : (isManual() ? '临时 Cookie 只在本标签有效。' : book.id.original ? '已开启优先原图。' : '') +
-      '在线每次最多打开 10 页，下载完成后可打开整本。';
+    : (book.external
+        ? '这本书还没下完，会优先读取自选目录中的图片。'
+        : isManual()
+          ? '临时 Cookie 只在本标签有效。'
+          : book.id.original
+            ? '已开启优先原图。'
+            : '') + '在线每次最多打开 10 页，下载完成后可打开整本。';
   const content = h(
     'div',
     'stack',
@@ -2763,7 +2863,7 @@ function settings() {
     '设置',
     content,
     [
-      h('small', 'muted', 'ASV-Hentai 1.5.0 · 推荐 AsakoView 1.6.0+'),
+      h('small', 'muted', 'ASV-Hentai 1.5.1 · 推荐 AsakoView 1.6.0+'),
       h('div', 'spacer'),
       btn('完成', 'tick', dismiss, 'primary'),
     ],
@@ -2789,6 +2889,7 @@ document.addEventListener('pointerdown', (e) => {
 document.addEventListener('keydown', (e) => {
   if (!here || stopReading || $('#dialog').open || e.isComposing) return;
   if (e.key === 'Escape') {
+    if ($('.download-menu:popover-open')) return;
     if (pop) closeSuggestions();
     else if (shell.classList.contains('expanded')) shell.classList.remove('expanded');
     else previous();

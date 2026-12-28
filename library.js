@@ -843,6 +843,39 @@ export class Book {
     const job = record(this.item).job;
     return !!job && job.done === this.item.pages;
   }
+  // WebView 只保存目录类型，绝对路径始终由脚本依据书号和画质查找。
+  // new 表示尚未确定目录，旧版没有此字段，续传旧任务不能悄悄改位置。
+  get external() {
+    return record(this.item).job?.storage === 'external';
+  }
+  prepare(signal, migrate = false) {
+    const item = this.item;
+    const job = record(item).job;
+    if (!job) throw Error('下载任务已移除');
+    return share('prepare:' + this.id.prefix + ':' + Number(this.id.original), signal, async (active) => {
+      const dir = await invoke(
+        {
+          op: 'prepareBook',
+          ...this.id,
+          title: titleOf(item),
+          count: item.pages,
+          legacy: !job.storage,
+          migrate,
+        },
+        { signal: active, timeoutMs: 300000 }
+      );
+      active.throwIfAborted();
+      const current = record(item).job;
+      if (!current || current.since !== job.since) throw new DOMException('任务已更改', 'AbortError');
+      if (typeof dir?.custom !== 'boolean') throw Error('未能确认本书的下载位置，请重试。');
+      if (!dir.custom && (migrate || current.storage === 'external'))
+        throw Error('找不到本书的下载目录，请检查磁盘连接。');
+      const next = { ...current, storage: dir.custom ? 'external' : 'private' };
+      delete next.exportError;
+      patchBook(item, { job: next });
+      return dir;
+    });
+  }
   async preview(page, { signal, offline = this.offline } = {}) {
     signal?.throwIfAborted();
     if (!Number.isInteger(page) || page < 1 || page > this.item.pages) return null;
@@ -875,7 +908,8 @@ export class Book {
       4
     );
   }
-  scan(signal) {
+  async scan(signal) {
+    if (record(this.item).job?.storage === 'new') await this.prepare(signal);
     return invoke({ op: 'scan', ...this.id }, { signal });
   }
   async download(page, signal, retry = false, priority = 2, onProgress) {
@@ -884,6 +918,9 @@ export class Book {
       'download:' + key + ':' + retry,
       signal,
       async (active, task) => {
+        // 下载队列前面可能还有其他书。若此时先点了阅读，和下载任务
+        // 共用首次目录准备，绝不能抢先把本应直存的书页写进临时缓存。
+        if (record(this.item).job?.storage === 'new') await this.prepare(active);
         const url = await this.resolve(page, active);
         const res = await invoke(
           { op: 'download', ...this.id, page, url, retry },
@@ -918,7 +955,11 @@ export class Book {
       async (active, task) => {
         // 下载脚本在请求 /s/ 之前也会查盘。已拿到目录、未登记的在线页不必先空读一次。
         // 离线或只持有书架摘要时仍坚持先查本地，不能为了探测缓存去取目录。
-        const known = !retry && (!this.previews.has(page) || !!record(this.item).job || (await tracked(key)));
+        // 离线重试只重新读文件，允许用户接回移动硬盘后原地恢复。
+        // 在线重试才跳过损坏的缓存，交给下载脚本换线。
+        const known =
+          this.offline ||
+          (!retry && (!this.previews.has(page) || !!record(this.item).job || (await tracked(key))));
         let blob = known ? await this.local(page, active, task) : null;
         if (!blob) {
           if (this.offline) throw Error('离线文件缺失或损坏，请到下载管理补全。');
@@ -943,11 +984,20 @@ export class Book {
     );
   }
   async read(page, signal, priority) {
-    // 只有 init 提供能力列表，后续的 context 只有主题等变动，不可据此关闭高速通道。
-    const shared =
-      (await window.ready)?.capabilities?.read_asset === true && typeof window.asako.readAsset === 'function';
+    // 用户在准备目录时就点了阅读：必须等位置确定，再决定用哪条读取通道。
+    if (record(this.item).job?.storage === 'new') await this.prepare(signal);
+    // register_asset 的权限限于插件私有目录。外部图片由宿主分块直接读源文件，
+    // 不为获得 SharedBuffer 把书页复制回来。旧记录或另一个窗口迁移时以脚本为准。
+    let shared =
+      !this.external &&
+      (await window.ready)?.capabilities?.read_asset === true &&
+      typeof window.asako.readAsset === 'function';
     const chunk = (offset) => invoke({ op: 'chunk', ...this.id, page, offset }, { signal, priority });
     let data = await (shared ? invoke({ op: 'asset', ...this.id, page }, { signal, priority }) : chunk(0));
+    if (shared && data?.external) {
+      shared = false;
+      data = await chunk(0);
+    }
     if (!data) return null;
     const { mime, size, id } = data;
     const parts = [];
@@ -977,6 +1027,9 @@ export class Book {
     const have = offline ? null : new Set(await this.scan(signal));
     const pages = this.item.pages;
     const full = offline || (have.size === pages && [...have].every((p) => p >= 1 && p <= pages));
+    // 1.6 的动态图集只能解析私有 asset。外部下载尚未完成时，分段混排
+    // 本地页与网络页，避免为了读已下载内容再请求一遍站点。
+    if (span === 'all' && this.external) span = prefs.nativeSize;
     const dynamic = !full && span === 'all';
     const whole = full || dynamic;
     const start = whole ? 1 : page;
@@ -1021,9 +1074,9 @@ export class Downloads {
       this.queue.some((v) => keyOf(v) === keyOf(b))
     );
   }
-  add(b, first = false) {
+  add(b, first = false, original = prefs.original) {
     if (this.includes(b)) return;
-    const job = record(b).job || { since: Date.now(), original: prefs.original, done: 0 };
+    const job = record(b).job || { since: Date.now(), original, done: 0, storage: 'new' };
     patchBook(b, { job: { ...job, error: null } });
     untrack(b);
     this.queue[first ? 'unshift' : 'push'](b);
@@ -1053,6 +1106,7 @@ export class Downloads {
       this.changed(item);
     };
     try {
+      await book.prepare(signal);
       const cached = new Set((await book.scan(signal)).filter((n) => n >= 1 && n <= item.pages));
       let done = cached.size;
       update({ done });

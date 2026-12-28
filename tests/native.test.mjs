@@ -262,34 +262,146 @@ test('本机整本必须返回 OpenGallery，不能因带标题或归属 ID 而�
   assert.equal(result[4][0].gallery_id, local.gallery_id);
 });
 
-test('自选目录导出：真实系统复制、特殊字符安全、按图片头命名、只增不删、删除任务不删外部副本', () => {
-  const root = resolve(tmp, 'custom');
+const prepare = {op:'prepareBook',prefix,original:false,count:4,title:"../水彩·春 $(1+1) ' & 路:径? 🎨",
+  path:'D:\\bad', legacy:false,migrate:false};
+const selected = (name, suffix = 'Custom') => {
+  const root = resolve(tmp,name);
   const folder = join(root,'pages',prefix,'normal');
-  const custom = resolve(tmp, "独立读本 & 测试 '([1])");
+  const dest = resolve(tmp,name+' '+suffix);
   mkdirSync(folder,{recursive:true});
-  mkdirSync(custom);
-  writeFileSync(join(root,'download-dir.txt'),custom);
+  mkdirSync(dest);
+  writeFileSync(join(root,'download-dir.txt'),dest);
+  return {root,folder,dest};
+};
+const images = dir => readdirSync(dir).filter(s => /\.(jpg|png|gif|webp)$/.test(s)).sort();
+
+test('单副本书库：迁移已有页，补页直接写入外部，跨进程扫描、分块与本机图集都用相同原件', () => {
+  const {folder,dest} = selected('custom',"独立读本 & 测试 '([1])");
   writeFileSync(join(folder,'1.jpg'),'GIF89a012345');
   writeFileSync(join(folder,'2.r.gif'),Buffer.from('iVBORw0KGgoAAAAN','base64'));
   writeFileSync(join(folder,'3.webp'),'RIFF0000WEBP');
-  writeFileSync(join(folder,'ignore.gif'),'GIF89a012345');
-  const m = {op:'exportBook',prefix,original:false,count:3,title:"../水彩·春 $(1+1) ' & 路:径? 🎨",path:'D:\\bad'};
-  const r = run('custom', [{op:'downloadDir'}, m, {...m,op:'bookDir'}, m,
-    {...m,count:4}, {...m,op:'resetDownloadDir'}, {...m,op:'bookDir'}, {op:'remove',prefix}], 'main.rhai');
-  assert.deepEqual(r[0], data({path:custom,custom:true}));
-  assert.equal(r[1].error,undefined);
-  const first = r[1][0].data.path;
-  assert.equal(join(custom,basename(first)),first);
-  assert.match(basename(first),/水彩·春 \$\(1\+1\) ' & 路 径.*🎨 \[EH-123 标准\]$/);
-  assert.deepEqual(readdirSync(first),['00001.gif','00002.png','00003.webp']);
-  assert.equal(readFileSync(join(first,'00001.gif'),'utf8'),'GIF89a012345');
-  assert.deepEqual(r[2],r[1]);
-  assert.deepEqual(r[3],data({path:first+' (2)',custom:true}));
-  assert.match(r[4].error,/不完整/);
-  assert.deepEqual(r[5],data({path:join(root,'pages'),custom:false}));
-  assert.deepEqual(r[6],r[3]);
-  assert.deepEqual(r[7],data(true));
-  assert.equal(readdirSync(custom).length,2);
+  writeFileSync(join(folder,'ignore.txt'),'unrelated');
+  const download = {op:'download',...page,page:4,url:url(4),cookie};
+  const scan = {op:'scan',prefix};
+  const a = run('custom', [prepare,scan,download,scan,{op:'asset',...page},
+    {op:'chunk',...page,offset:2}, {op:'resetDownloadDir'}]);
+  assert.equal(a[0].error, undefined);
+  const dir = a[0][0].data;
+  assert.equal(dir.custom,true);
+  assert.equal(join(dest,basename(dir.path)),dir.path);
+  assert.match(basename(dir.path),/水彩·春 \$\(1\+1\) ' & 路 径.*🎨 \[EH-123 标准\]$/);
+  assert.deepEqual(a[1],data([1,2,3]));
+  assert.deepEqual(a[2],data({size:12}));
+  assert.deepEqual(a[3],data([1,2,3,4]));
+  assert.deepEqual(a[4],data({external:true}));
+  assert.equal(a[5][0].data.base64,Buffer.from('F89a012345').toString('base64'));
+  assert.equal(a[6][0].data.custom,false);
+  assert.deepEqual(images(folder),[]);
+  assert.equal(readFileSync(join(folder,'ignore.txt'),'utf8'),'unrelated');
+  const names = ['00001.gif','00002.png','00003.webp','00004.gif'];
+  assert.deepEqual(images(dir.path), names);
+  const gallery = {op:'gallery', prefix, count:4,start:1,page:2,offline:true,urls:[]};
+  const b = run('custom', [{op:'clear',keep:[]}, {op:'bookDir',prefix}, prepare,scan,gallery,
+    {...gallery,dynamic:true,offline:false},{op:'evict',items:[page]},{op:'remove',prefix},scan],'main.rhai');
+  assert.deepEqual(b[1],data(dir));
+  assert.deepEqual(b[2],data(dir));
+  assert.deepEqual(b[3],data([1,2,3,4]));
+  assert.deepEqual(b[4][0].local,names.map(n=>join(dir.path,n)));
+  assert.match(b[5].error,/分段看图/);
+  assert.deepEqual(images(dir.path),names);
+  assert.deepEqual(b[8],data([]));
+});
+
+test('断点移动：绑定私有任务不随设置切换；中断后不能读旧缓存，重试接管同一目标，目录身份异常时停用', () => {
+  const {folder,dest} = selected('resume');
+  writeFileSync(join(folder,'1.gif'),'GIF89a012345');
+  const migrate = {...prepare,migrate:true};
+  const scan = {op:'scan',prefix};
+  const a = run('resume',[{...prepare,legacy:true},prepare,migrate,{op:'chooseBookDir',prefix}], 'main.rhai');
+  assert.deepEqual(a[0],data({path:folder,custom:false}));
+  assert.deepEqual(a[1],a[0]);
+  assert.equal(a[2].error,undefined);
+  const dir = a[2][0].data;
+  assert.match(a[3].error,/已确定/);
+  // 模拟提交位置后应用退出：目标已有一些页，某些文件还在源目录。
+  rmSync(join(folder,'ready.download'));
+  writeFileSync(join(folder,'2.gif'),'GIF89a678901');
+  const b = run('resume',[scan,migrate,scan], 'main.rhai');
+  assert.match(b[0].error,/未完成/);
+  assert.deepEqual(b[1],data(dir));
+  assert.deepEqual(b[2],data([1,2]));
+  assert.equal(readdirSync(dest).length,1);
+  assert.deepEqual(images(folder),[]);
+  writeFileSync(join(dir.path,'.asv-hentai'),'other-book',{flag:'r+'});
+  writeFileSync(join(folder,'1.gif'),'GIF89a000000');
+  const r = run('resume',[prepare,scan,{op:'asset',...page},{op:'chunk',...page,offset:0},
+    {op:'download',...page,url:url(1),cookie}]);
+  for (const result of r) assert.match(result.error,/标识不符/);
+  assert.equal(readFileSync(join(dir.path,'00001.gif'),'utf8'),'GIF89a012345');
+});
+
+test('旧独立副本只能显式迁移，逐页校验；同长度冲突不动原件，修正后接管不另建目录', () => {
+  const {folder,dest} = selected('old');
+  const old = join(dest,'旧画册');
+  mkdirSync(old);
+  writeFileSync(join(folder,'export-dir.txt'),old);
+  for(const n of [1,2]) {
+    writeFileSync(join(folder,n+'.gif'),'GIF89a012345');
+    writeFileSync(join(old,'0000'+n+'.gif'),n===2?'GIF89a012346':'GIF89a012345');
+  }
+  const m = {...prepare,count:2,migrate:true};
+  const a = run('old',[prepare,m],'main.rhai');
+  assert.deepEqual(a[0],data({path:folder,custom:false}));
+  assert.match(a[1].error,/内容不一致/);
+  assert.deepEqual(images(folder),['1.gif','2.gif']);
+  writeFileSync(join(old,'00002.gif'),'GIF89a012345');
+  const b = run('old',[m,{op:'scan',prefix}], 'main.rhai');
+  assert.deepEqual(b[0],data({path:old,custom:true}));
+  assert.deepEqual(b[1],data([1,2]));
+  assert.deepEqual(images(folder),[]);
+  assert.deepEqual(readdirSync(dest),['旧画册']);
+});
+
+test('跨卷复制分支：重启后核对暂存页的已有字节再续写，冲突时保留原件', () => {
+  const {root,folder} = selected('cross');
+  // 强制走与其他卷相同的分支，测试不会访问 .work 之外的磁盘或启动窗口。
+  const script = join(root,'cross.rhai');
+  writeFileSync(script,readFileSync('main.rhai','utf8')
+    .replace('[IO.Path]::GetPathRoot($src) -eq [IO.Path]::GetPathRoot($file)', '$false'));
+  const dir = run('cross',[prepare],script)[0][0].data;
+  rmSync(join(folder, 'ready.download'));
+  const bytes = Buffer.alloc(1024 * 1024 + 15, 0x37);
+  bytes.write('GIF89a');
+  const filename = join(folder,'1.gif');
+  writeFileSync(filename, bytes);
+  const part = join(dir.path,readFileSync(join(dir.path,'.asv-hentai'),'utf8').slice(0,12)+'.00001.gif.part');
+  writeFileSync(part,'unrelated');
+  assert.match(run('cross',[prepare],script)[0].error,/冲突/);
+  assert.deepEqual(readFileSync(filename), bytes);
+  assert.equal(readFileSync(part,'utf8'),'unrelated');
+  writeFileSync(part,bytes.subarray(0,1024 * 1024 + 2));
+  assert.deepEqual(run('cross',[prepare],script)[0],data(dir));
+  assert.deepEqual(readFileSync(join(dir.path,'00001.gif')), bytes);
+  assert.deepEqual(images(folder),[]);
+});
+
+test('另存为只选择一次，不改默认目录，排队重启仍绑定该位置；已绑定任务不可重选，按画质隔离', () => {
+  const {root,dest} = selected('once');
+  const once = resolve(tmp,'仅这次');
+  mkdirSync(once);
+  const script = join(root,'pick-one.rhai');
+  // 仅替换交互式选择动作。实际初始化、迁移、默认设置和文件操作走真实脚本。
+  writeFileSync(script,readFileSync('main.rhai','utf8').replace('fn windows_folders(request) {',
+    'fn windows_folders(request) { if request.choose == true { return '+JSON.stringify(once)+'; }'));
+  const choose = {op:'chooseBookDir',prefix,path:'C:\\other'};
+  const a = run('once',[choose,choose,{op:'downloadDir'}],script);
+  assert.deepEqual(a[0],data({path:once,custom:true}));
+  assert.match(a[1].error,/已确定/);
+  assert.deepEqual(a[2],data({path:dest,custom:true}));
+  const b = run('once',[prepare,choose,{...prepare,original:true}],'main.rhai');
+  assert.equal(b[0][0].data.path.startsWith(once+'\\'),true);
+  assert.match(b[1].error,/已确定/);
+  assert.equal(b[2][0].data.path.startsWith(dest+'\\'),true);
 });
 
 test('选择和打开目录：仿真仅替换交互入口，忽略页面路径，取消保留配置，拒绝非目录和路径穿越', () => {

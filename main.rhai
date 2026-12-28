@@ -181,7 +181,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.5.0" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.5.1" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)
@@ -580,9 +580,16 @@ fn image_info(path) {
     #{ size: head.size, mime: mime, path: path }
 }
 
-fn find_page(folder, page) {
-    let base = path_join(folder, page.to_string());
+// 私有页继续兼容原来的 1.jpg 和重试槽；外部书固定五位补零，文件管理器按名称即可顺读。
+fn page_name(page, external) {
+    let s = page.to_string();
+    if external { ("00000" + s).sub_string(s.len()) } else { s }
+}
+
+fn page_file(folder, page, external) {
+    let base = path_join(folder, page_name(page, external));
     for slot in ["", ".r"] {
+        if external && slot != "" { break; }
         for ext in [".jpg", ".png", ".webp", ".gif"] {
             let path = base + slot + ext;
             if !fs_exists(path) { continue; }
@@ -593,17 +600,19 @@ fn find_page(folder, page) {
     ()
 }
 
-fn scan(folder) {
+fn find_page(folder, page) { page_file(folder, page, false) }
+
+fn scan(folder, external) {
     let list = [];
     let seen = #{};
     if !fs_exists(folder) { return list; }
     for path in fs_list(folder) {
         let parts = path.sub_string(folder.len() + 1).split(".");
-        if parts.len() == 3 && parts[1] == "r" { parts.remove(1); }
-        if parts.len() != 2 || !digits(parts[0]) || parts[0][0] == '0'
+        if !external && parts.len() == 3 && parts[1] == "r" { parts.remove(1); }
+        if parts.len() != 2 || !digits(parts[0])
             || !(parts[1] in ["jpg", "png", "gif", "webp"]) || seen[parts[0]] == true { continue; }
         let n = parse_int(parts[0]);
-        if positive(n) && image_info(path) != () {
+        if positive(n) && parts[0] == page_name(n, external) && image_info(path) != () {
             seen[parts[0]] = true;
             list.push(n);
         }
@@ -612,13 +621,27 @@ fn scan(folder) {
     list
 }
 
-fn store_page(folder, m, net) {
-    let cached = find_page(folder, m.page);
-    if cached != () && m.retry != true { return #{ size: cached.size }; }
+fn store_page(folder, m, net, external) {
+    let cached = page_file(folder, m.page, external);
+    // 外部同名文件可能已由读者编辑，不能沿用私有重试槽的删旧替换策略。
+    if cached != () && (external || m.retry != true) { return #{ size: cached.size }; }
     let opts = resolve_page(m.url, m.prefix, m.page, m.original, m.retry == true, net);
     let ext = address(opts.url).path.split_rev(".", 2)[0].to_lower();
     // URL 没有扩展名时只用 jpg 作为宿主能识别的本地入口，解码按文件头进行。
     if !(ext in ["jpg", "png", "gif", "webp"]) { ext = "jpg"; }
+    if external {
+        let base = path_join(folder, page_name(m.page, true));
+        for suffix in [".jpg", ".png", ".webp", ".gif"] {
+            if fs_exists(base + suffix) { throw "页码对应的文件已存在，请检查文件后再下载"; }
+        }
+        let path = base + "." + ext;
+        // https_download 在目标目录内原子发布且不覆盖。断线和取消都不会留下半张图；
+        // 不用中间私有副本，也绝不向通用 fs_remove 传入自选目录内的任何路径。
+        fetch_image(opts, path, net);
+        let info = image_info(path);
+        if info == () { throw "站点未返回有效图片，请移走该页异常文件再重试"; }
+        return #{size: info.size};
+    }
     fs_mkdir(folder);
     // 文件头正确也可能无法解码。显式重试时在两个文件名间轮换：宿主保证
     // 单文件原子提交，不提供覆盖或改名。新图完整到达并通过格式检查后才删旧图；
@@ -676,6 +699,14 @@ fn thumb(root, m) {
     }
 }
 
+// 脚本根据已绑定的任务自行保护下载，不依赖前端某次传入的保留表是否完整。
+fn bound(folder) {
+    for name in ["private.download", "chosen.download", "location.download", "ready.download", "export-dir.txt"] {
+        if fs_exists(path_join(folder, name)) { return true; }
+    }
+    false
+}
+
 fn clear_cache(root, keep) {
     if type_of(keep) != "array" { throw "缺少保留列表"; }
     let dir = path_join(root, "pages");
@@ -687,7 +718,10 @@ fn clear_cache(root, keep) {
     if fs_exists(dir) {
         for path in fs_list(dir) {
             let key = path.sub_string(dir.len() + 1);
-            if good_prefix(key) && retained[key.to_lower()] != true { fs_remove(path); }
+            if good_prefix(key) && retained[key.to_lower()] != true
+                && !bound(path_join(path, "normal")) && !bound(path_join(path, "original")) {
+                fs_remove(path);
+            }
         }
     }
     let previews = path_join(root, "previews");
@@ -704,6 +738,7 @@ fn evict(root, items) {
         if !good_prefix(item.prefix) || !positive(item.page) { throw "缓存条目无效"; }
         let book = path_join(dir, item.prefix);
         let folder = path_join(book, if item.original == true { "original" } else { "normal" });
+        if bound(folder) { continue; }
         let base = path_join(folder, item.page.to_string());
         for slot in ["", ".r"] {
             for ext in [".jpg", ".png", ".webp", ".gif"] {
@@ -770,6 +805,8 @@ fn resolve_native(ctx) {
     // 每次翻页按实际文件检查，包括打开后才下载的页和重试槽。只交相对路径，
     // 由宿主核对私有目录与文件版本；命中不查站点目录也不请求 /s/。
     if ch.folder != () {
+        // 图集打开后用户才把书移动到外部时，旧动态回调也不能复用私有残页或悄悄联网。
+        if fs_exists(path_join(ch.folder, "location.download")) { return #{error: "not_found"}; }
         let cached = find_page(ch.folder, ctx.page);
         if cached != () {
             let file = cached.path.sub_string(ch.folder.len() + 1);
@@ -801,11 +838,10 @@ fn resolve_native(ctx) {
     }
 }
 
-// ---------------- 下载位置与本地副本 ----------------
+// ---------------- 下载位置与单副本迁移 ----------------
 //
-// 缓存、断点续传和 SharedBuffer 都依赖宿主私有目录。自选文件夹保存独立副本，
-// 不改变原件位置，也不把外部文件纳入清缓存、移除下载或删除插件数据的范围。
-// 视图只传书目编号、画质、页数与标题；目录只能来自系统选择框或脚本自己的记录。
+// 每本书按「站点 + 编号 + 令牌 + 画质」在插件私有目录内单独记住实际位置。
+// 只用 native picker 的结果或脚本自己的记录；页面不能发送路径。外部文件不参加清理。
 fn local_path(s) {
     // Windows 的 canonicalize 会给本地绝对路径加上长路径前缀。
     if s.starts_with("\\\\?\\") { s = s.sub_string(4); }
@@ -828,14 +864,31 @@ fn download_dir(root) {
     #{path: local_path(path_join(root, "pages")), custom: false}
 }
 
-fn book_dir(folder) {
-    // 某本书的实际导出目录不随“下一本下载到哪里”的设置改变。
-    let file = path_join(folder, "export-dir.txt");
-    if fs_exists(file) {
-        let path = local_path(fs_read(file));
-        if fs_exists(path) { return #{path: path, custom: true}; }
+fn binding(folder) {
+    let key = path_join(folder, "location.download");
+    if !fs_exists(key) {
+        if fs_exists(path_join(folder, "ready.download")) { throw "下载位置记录丢失，请检查本机数据"; }
+        return ();
     }
-    #{path: local_path(folder), custom: false}
+    let location = json_parse(fs_read(key));
+    let path = local_path(location.path);
+    let id = location.id;
+    if !allowed(id, "0123456789abcdef", 32) || id.len() != 32 { throw "下载位置记录损坏"; }
+    // 即使盘符再次出现，也必须是当初选定的那一本。逐块读取只校验身份，不启动进程。
+    let marker = path_join(path, ".asv-hentai");
+    if !fs_exists(marker) || fs_read(marker) != id {
+        throw "找不到原下载文件夹或目录标识不符，请连接原磁盘并确认书目位置";
+    }
+    #{path: path, id: id}
+}
+
+fn book_dir(folder, location) {
+    if location == () { return #{path: local_path(folder), custom: false}; }
+    let ready = path_join(folder, "ready.download");
+    if !fs_exists(ready) || fs_read(ready) != location.id {
+        throw "本书上次移动未完成，请重试移动或继续下载";
+    }
+    #{path: location.path, custom: true}
 }
 
 fn reveal_dir(dir) {
@@ -849,7 +902,7 @@ fn reveal_dir(dir) {
     dir
 }
 
-// 宿主暂无选目录与二进制复制动作，只在用户明确要求时调用 Windows 自带组件。
+// 宿主暂无选目录、移动和链接属性查询动作。选择、迁移、整本扫描时用固定系统组件批处理。
 // -Command 后的参数也会被 PowerShell 解析；故不拼入路径/标题，不传未编码 JSON。
 // 末尾实参按 Unicode 码点序列化，只可能含 u、数字和下划线，解码后仅作数据使用。
 fn windows_folders(request) {
@@ -897,14 +950,41 @@ fn windows_folders(request) {
         if (($dest.TrimEnd('\') + '\').StartsWith($private,[StringComparison]::OrdinalIgnoreCase)) { exit 13 }
         if ($data.choose) { [Console]::Write($dest); return }
 
-        # 只从插件的指定书目目录读正规图像，跳过链接、无关文件以及同页的备用槽。
-        Check-Directory $data.source
+        function Check-Book([string] $path) {
+            Check-Directory $path
+            foreach ($file in [IO.DirectoryInfo]::new($path).GetFileSystemInfos()) {
+                if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 12 }
+            }
+        }
+        if ($data.verify) { Check-Book $dest; [Console]::Write($dest); return }
+        Check-Book $data.source
+        $lock = [IO.File]::Open([IO.Path]::Combine($data.source,'moving.lock'),'OpenOrCreate','Write','None')
+        $record = [IO.Path]::Combine($data.source,'location.download')
+        $utf8 = [Text.UTF8Encoding]::new($false)
+
+        # 比较文件本身而非名称或尺寸，固定占用约 2 MiB。旧版导出副本、跨卷移动和中断恢复均复用。
+        function Same-Page([string] $a, [string] $b, [bool] $partial = $false) {
+            $first = [IO.File]::OpenRead($a)
+            try {
+                $second = [IO.File]::OpenRead($b)
+                try {
+                    if ($second.Length -gt $first.Length -or
+                        (!$partial -and $first.Length -ne $second.Length)) { return $false }
+                    $x = [byte[]]::new(1048576)
+                    $y = [byte[]]::new(1048576)
+                    while (($n=$second.Read($y,0,$y.Length)) -gt 0) {
+                        if ($first.Read($x,0,$n) -ne $n -or
+                            ![Linq.Enumerable]::SequenceEqual($x,$y)) { return $false }
+                    }
+                    return $true
+                } finally { $second.Dispose() }
+            } finally { $first.Dispose() }
+        }
         $files = @{}
         foreach ($file in [IO.DirectoryInfo]::new($data.source).GetFiles()) {
             if ($file.Name -cnotmatch '^([1-9][0-9]{0,4})(\.r)?\.(jpg|png|webp|gif)$') { continue }
             $page = [int]$Matches[1]
             if ($page -gt $data.count -or ($Matches[2] -and $files[$page])) { continue }
-            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 14 }
             $stream = $file.OpenRead()
             try {
                 $header = [byte[]]::new(12)
@@ -919,32 +999,87 @@ fn windows_folders(request) {
             }
             if ($ext) { $files[$page] = @($file.FullName, ('{0:D5}.{1}' -f $page, $ext)) }
         }
-        if ($files.Count -ne $data.count) { exit 14 }
 
-        # 标题只用作一个子目录名，无效字符替换，不把链接令牌写进导出路径。
-        $title = ($data.title -replace '[\\/:*?"<>|\p{Cc}\p{Cf}]',' ').Trim().TrimEnd('.')
-        $name = ($title + ' [' + $data.tag + ']').Trim()
-        $target = [IO.Path]::Combine($dest, $name)
-        for ($n = 2; [IO.Directory]::Exists($target) -or [IO.File]::Exists($target); $n++) {
-            $target = [IO.Path]::Combine($dest, ($name + ' (' + $n + ')'))
+        if ($data.resume) {
+            $target = $dest
+            $id = $data.resume
+            Check-Book $target
+            if ([IO.File]::ReadAllText([IO.Path]::Combine($target,'.asv-hentai')) -cne $id) { exit 16 }
+        } else {
+            if ([IO.File]::Exists($record)) { exit 16 }
+            if ($data.old) {
+                # 旧版导出目录不能盲目认领；全部内容核对完之前绝不删除任何页。
+                $target = [IO.Path]::GetFullPath($data.old)
+                Check-Book $target
+                if ([IO.Directory]::GetParent($target).FullName.TrimEnd('\') -ne $dest.TrimEnd('\') -or
+                    $files.Count -ne $data.count) { exit 14 }
+                foreach ($entry in $files.Values) {
+                    $copy = [IO.Path]::Combine($target,$entry[1])
+                    if (![IO.File]::Exists($copy) -or !(Same-Page $entry[0] $copy)) { exit 14 }
+                }
+            } else {
+                # 名称保留编号和画质，不包含画廊令牌。重名只新建，不能占用已有目录。
+                $title = ($data.title -replace '[\\/:*?"<>|\p{Cc}\p{Cf}]',' ').Trim().TrimEnd('.')
+                $name = ($title + ' [' + $data.tag + ']').Trim()
+                $target = [IO.Path]::Combine($dest, $name)
+                for ($n = 2; [IO.Directory]::Exists($target) -or [IO.File]::Exists($target); $n++) {
+                    $target = [IO.Path]::Combine($dest, ($name + ' (' + $n + ')'))
+                }
+                if ($target.Length -gt 225) { exit 15 }
+                [void][IO.Directory]::CreateDirectory($target)
+                Check-Book $target
+            }
+            $id = [Guid]::NewGuid().ToString('N')
+            $marker = [IO.Path]::Combine($target,'.asv-hentai')
+            $out = [IO.File]::Open($marker,'CreateNew','Write','None')
+            try {
+                $out.Write($utf8.GetBytes($id),0,32)
+                $out.Flush($true)
+            } finally { $out.Dispose() }
+            [IO.File]::SetAttributes($marker,[IO.FileAttributes]::Hidden)
+            # 第一页移动前原子提交目标位置。中断时只要记录还在，下次必定继续同一个目录。
+            $tmpRecord = [IO.Path]::Combine($data.source, $id + '.tmp')
+            [IO.File]::WriteAllText($tmpRecord, (ConvertTo-Json -Compress -InputObject @{id=$id;path=$target}), $utf8)
+            [IO.File]::Move($tmpRecord,$record)
         }
-        if ($target.Length -gt 235) { exit 15 }
-        # 先放在同一根目录内的独立暂存目录中。只有整本复制完才改名，永不覆盖或删除用户文件。
-        $tmp = [IO.Path]::Combine($dest, ('ASV-Hentai-partial-' + [Guid]::NewGuid().ToString('N')))
-        [void][IO.Directory]::CreateDirectory($tmp)
-        Check-Directory $tmp
-        for ($n = 1; $n -le $data.count; $n++) {
-            [IO.File]::Copy($files[$n][0], [IO.Path]::Combine($tmp, $files[$n][1]), $false)
+        foreach ($entry in $files.Values) {
+            $src = $entry[0]
+            $file = [IO.Path]::Combine($target, $entry[1])
+            if (![IO.File]::Exists($file)) {
+                if ([IO.Path]::GetPathRoot($src) -eq [IO.Path]::GetPathRoot($file)) {
+                    [IO.File]::Move($src, $file)
+                    continue
+                }
+                # 跨卷中断后，只在确认已有字节全都相同时续写，不覆盖或删除外部文件。
+                $part = [IO.Path]::Combine($target, $id.Substring(0,12) + '.' + $entry[1] + '.part')
+                if ([IO.File]::Exists($part) -and !(Same-Page $src $part $true)) { exit 17 }
+                $inputPage = [IO.File]::OpenRead($src)
+                try {
+                    $outputPage = [IO.File]::Open($part,'Append','Write','None')
+                    try {
+                        $inputPage.Position = $outputPage.Length
+                        $inputPage.CopyTo($outputPage)
+                        $outputPage.Flush($true)
+                    } finally { $outputPage.Dispose() }
+                } finally { $inputPage.Dispose() }
+                if (!(Same-Page $src $part)) { exit 17 }
+                [IO.File]::Move($part, $file)
+            }
+            if (!(Same-Page $src $file)) { exit 17 }
+            # 只删除已确认目标完整、且来自私有书目目录的原页；不删除外部用户图片。
+            [IO.File]::Delete($src)
         }
-        [IO.Directory]::Move($tmp, $target)
+        $lock.Dispose()
         [Console]::Write($target)
     }"#;
     let result = exec(exe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle",
         "Hidden", "-Command", command, arg]);
     if result.code == 12 { throw "请选择本机磁盘或移动硬盘中的普通文件夹，不支持网络路径或目录链接"; }
     if result.code == 13 { throw "请选择插件私有数据目录以外的位置"; }
-    if result.code == 14 { throw "本机图片不完整，请补全下载后再导出"; }
-    if result.code == 15 { throw "导出路径过长，请选择更短的目录"; }
+    if result.code == 14 { throw "旧版副本的路径或内容不一致，请选择旧副本的上级目录并核对文件。原件已保留。"; }
+    if result.code == 15 { throw "下载路径过长，请选择更短的目录"; }
+    if result.code == 16 { throw "下载位置已更改，请重新检查书目目录"; }
+    if result.code == 17 { throw "目标文件冲突，原页已保留，请核对文件并重试"; }
     if !result.success || result.stdout_truncated { throw "无法完成文件夹操作，请检查写入权限、磁盘空间和 Windows PowerShell 可用性"; }
     if result.stdout == "" { return (); }
     local_path(result.stdout)
@@ -961,22 +1096,61 @@ fn choose_download_dir(root, reset) {
     download_dir(root)
 }
 
-fn export_book(root, folder, m) {
-    let dir = download_dir(root);
-    if !dir.custom { return #{path: local_path(folder), custom: false}; }
-    if !positive(m.count) || !fs_exists(folder) { throw "请先下载整本，再导出到自选文件夹"; }
+fn choose_book_dir(root, folder) {
+    if bound(folder) { throw "本书已确定下载位置，不能重复选择"; }
+    let path = windows_folders(#{choose: true, root: local_path(root), path: download_dir(root).path});
+    if path == () { return (); }
+    if bound(folder) { throw "本书已在其他窗口开始下载"; }
+    fs_mkdir(folder);
+    fs_write(path_join(folder, "chosen.download"), path);
+    #{path: path, custom: true}
+}
+
+fn prepare_book(root, folder, m, location) {
+    if !positive(m.count) { throw "请检查书目页数"; }
+    let ready = path_join(folder, "ready.download");
+    if location != () && fs_exists(ready) && fs_read(ready) == location.id {
+        return book_dir(folder, location);
+    }
+    let single = path_join(folder, "chosen.download");
+    let private_marker = path_join(folder, "private.download");
+    let old = path_join(folder, "export-dir.txt");
+    let dir;
+    if location != () {
+        dir = #{path: location.path, custom: true};
+    } else if fs_exists(single) {
+        dir = #{path: local_path(fs_read(single)), custom: true};
+    } else if m.migrate != true && (fs_exists(private_marker) || m.legacy == true || fs_exists(old)) {
+        // 未绑定的旧任务或已绑定的私有任务不会被“以后下载到”设置悄悄移动。
+        dir = #{custom: false};
+    } else {
+        dir = download_dir(root);
+    }
+    fs_mkdir(folder);
+    if !dir.custom {
+        if m.migrate == true { throw "请先选择下载目录，再移动已有任务"; }
+        if !fs_exists(private_marker) { fs_write(private_marker, "private"); }
+        return book_dir(folder, ());
+    }
     let title = if type_of(m.title) == "string" { m.title } else { "" };
     title.truncate(64);
     let parts = m.prefix.split("-");
     let tag = parts[0].to_upper() + "-" + parts[1] + if m.original { " 原图" } else { " 标准" };
-    let path = windows_folders(#{choose: false, root: local_path(root), path: dir.path,
-        source: local_path(folder), count: m.count, title: title, tag: tag});
-    if path == () { throw "没有生成下载副本"; }
-    fs_write(path_join(folder, "export-dir.txt"), path);
-    #{path: path, custom: true}
+    let request = #{root: local_path(root), path: dir.path, source: local_path(folder),
+        count: m.count, title: title, tag: tag};
+    if location != () {
+        request.resume = location.id;
+    } else if m.migrate == true && fs_exists(old) {
+        request.old = local_path(fs_read(old));
+    }
+    let path = windows_folders(request);
+    let saved = binding(folder);
+    if saved == () || saved.path != path { throw "未能确认本书的下载目录，请重试"; }
+    fs_write(ready, saved.id);
+    book_dir(folder, saved)
 }
 
-fn native_gallery(folder, m) {
+fn native_gallery(folder, m, external) {
     if !positive(m.start) || !positive(m.count) || m.start + m.count > 10001
         || m.page < m.start || m.page >= m.start + m.count { throw "请检查原生图集页码范围"; }
     if m.urls != () && (type_of(m.urls) != "array" || (m.urls.len() != 0 && m.urls.len() != m.count)) {
@@ -996,13 +1170,14 @@ fn native_gallery(folder, m) {
     if offline && (m.dynamic == true || m.start != 1 || (m.urls != () && m.urls.len() != 0)) {
         throw "离线阅读只能打开本机整本图片";
     }
+    if m.dynamic == true && external { throw "自选目录中的未完成下载请用分段看图"; }
     if m.dynamic == true { return dynamic_gallery(folder, m, title); }
     let paths = [];
     let network = 0;
     let net = ();
     for i in 0..m.count {
         let n = m.start + i;
-        let cached = find_page(folder, n);
+        let cached = page_file(folder, n, external);
         if cached != () { paths.push(cached.path); continue; }
         if m.urls == () || m.urls.len() == 0 || m.urls[i] == "" {
             throw "第 " + n.to_string() + " 页未缓存，请补全下载或在线阅读";
@@ -1083,18 +1258,27 @@ fn handle(ctx) {
         return reply(true);
     }
     m.original = m.original == true;
-    let folder = path_join(book, if m.original { "original" } else { "normal" });
-    if m.op == "bookDir" { return reply(book_dir(folder)); }
-    if m.op == "openDir" { return reply(reveal_dir(book_dir(folder))); }
-    if m.op == "exportBook" { return reply(export_book(root, folder, m)); }
-    if m.op == "scan" { return reply(scan(folder)); }
+    let source = path_join(book, if m.original { "original" } else { "normal" });
+    if m.op == "chooseBookDir" { return reply(choose_book_dir(root, source)); }
+    let location = binding(source);
+    if m.op == "prepareBook" { return reply(prepare_book(root, source, m, location)); }
+    let dir = book_dir(source, location);
+    let folder = if dir.custom { dir.path } else { source };
+    // 集中校验整个目录，避免每个 1 MiB 分块都执行外部进程。
+    if dir.custom && m.op in ["scan", "openDir", "gallery"] {
+        windows_folders(#{root: local_path(root), path: folder, verify: true});
+    }
+    if m.op == "bookDir" { return reply(dir); }
+    if m.op == "openDir" { return reply(reveal_dir(dir)); }
+    if m.op == "scan" { return reply(scan(folder, dir.custom)); }
     if !positive(m.page) { throw "页码应在 1 到 10000 之间"; }
-    if m.op == "gallery" { return native_gallery(folder, m); }
+    if m.op == "gallery" { return native_gallery(folder, m, dir.custom); }
     if m.op == "download" {
-        return reply(store_page(folder, m, #{cookies: account(m), proxy: m.proxy}));
+        return reply(store_page(folder, m, #{cookies: account(m), proxy: m.proxy}, dir.custom));
     }
     if m.op == "asset" || m.op == "chunk" {
-        let file = find_page(folder, m.page);
+        if dir.custom && m.op == "asset" { return reply(#{external:true}); }
+        let file = page_file(folder, m.page, dir.custom);
         if file == () { return reply(()); }
         if m.op == "asset" {
             // 1.5+ 只登记当前插件已校验格式和页码的私有缓存。前端只拿到临时编号，

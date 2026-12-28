@@ -875,6 +875,49 @@ textarea {
 .synopsis .actions .btn {
   min-height: 40px;
 }
+/* 两个命中区共用一条外轮廓，主操作不会误触系统选目录弹窗。 */
+.download-split {
+  display: inline-flex;
+  align-items: stretch;
+}
+.download-split:has(> [aria-haspopup]:not([hidden])) > #download-book {
+  border-radius: 8px 0 0 8px;
+}
+.download-split > [aria-haspopup] {
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+  color: inherit;
+  padding-inline: 6px;
+}
+.download-split > [aria-expanded="true"] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.download-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  color: var(--ink);
+  background: var(--elevated);
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  box-shadow: 0 5px 20px #0002;
+  animation: appear 130ms var(--ease);
+}
+.download-menu .btn {
+  justify-content: start;
+  min-width: 144px;
+  gap: 10px;
+}
+.download-menu .btn:focus-visible {
+  outline: none;
+  background: var(--soft);
+  color: var(--accent);
+}
+#page:not(:has(.download-location[data-custom="true"])) .move-download {
+  display: none;
+}
 .metrics {
   display: flex;
   gap: 12px 28px;

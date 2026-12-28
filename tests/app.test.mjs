@@ -279,7 +279,18 @@ async function mount(t, web = false, shared = false, legacy = false) {
         if (m.op === 'gallery') data = { count: m.count, start: m.start, offline: m.offline };
         if (m.op === 'chooseDownloadDir') window.custom = true;
         if (m.op === 'resetDownloadDir') window.custom = false;
-        if (['downloadDir', 'resetDownloadDir', 'chooseDownloadDir', 'exportBook', 'openDir'].includes(m.op))
+        if (m.op === 'chooseBookDir' && !window.cancelOnce) {
+          window.onceDir = 'E:\\单次下载';
+          data = { custom: true, path: window.onceDir };
+        }
+        if (m.op === 'prepareBook') {
+          if (m.migrate || window.savedDir === undefined) {
+            window.savedDir = window.onceDir || (window.custom ? 'D:\\画册' : '');
+            window.onceDir = '';
+          }
+          data = { custom: !!window.savedDir, path: window.savedDir || 'C:\\ASV\\pages' };
+        }
+        if (['downloadDir', 'resetDownloadDir', 'chooseDownloadDir', 'openDir'].includes(m.op))
           data = { custom: !!window.custom, path: window.custom ? 'D:\\画册' : 'C:\\ASV\\pages' };
         if (m.op === 'download') {
           if (window.pauseTransfers) return;
@@ -548,6 +559,80 @@ test('旧版分组只读找回，启动设置改指云端，不上传已有记�
   assert.deepEqual(errors, []);
 });
 
+test('另存为只选本书的目录：取消不建任务，确认不动默认设置，插件和 Asako 直接读本地', async (t) => {
+  const { tab, click, shot, errors } = await mount(t, true, true);
+  await click('下载管理', '#rail');
+  await click('选择文件夹');
+  await tab.getByText('D:\\画册', { exact: true }).waitFor();
+  await click('最新发布', '#rail');
+  await tab.locator('.tile').first().click();
+  await tab.waitForSelector('.preview img[src]');
+  await click('更多下载选项');
+  const save = tab.getByRole('menuitem', { name: '另存为…' });
+  await save.waitFor();
+  await shot('save-as151');
+  await tab.keyboard.press('Escape');
+  assert.ok(!(await save.isVisible()));
+  await click('更多下载选项');
+  await click('更多下载选项');
+  assert.ok(!(await save.isVisible()));
+  await tab.setViewportSize({ width: 370, height: 690 });
+  await tab.evaluate(() => {
+    window.cancelOnce = true;
+  });
+  await click('更多下载选项');
+  await save.waitFor();
+  const rect = await save.boundingBox();
+  assert.ok(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= 370 && rect.y + rect.height <= 690);
+  await shot('save-as-small151');
+  await save.click();
+  await tab.waitForSelector('#download-book:enabled');
+  assert.equal(await tab.locator('.job').count(), 0);
+  assert.equal(
+    await tab.evaluate(() => calls.some((m) => m.op === 'prepareBook' || m.op === 'download')),
+    false,
+  );
+  await tab.setViewportSize({ width: 1220, height: 820 });
+  await tab.evaluate(() => {
+    window.cancelOnce = false;
+  });
+  await tab.getByRole('button', { name: '更多下载选项' }).press('ArrowDown');
+  await save.click();
+  await tab.getByRole('button', { name: '已下载' }).waitFor();
+  assert.deepEqual(
+    await tab.evaluate(() => [
+      window.savedDir,
+      calls.filter((m) => m.op === 'chooseDownloadDir').length,
+      calls.filter((m) => m.op === 'chooseBookDir').length,
+      calls.filter((m) => m.op === 'prepareBook').map((m) => [m.legacy, m.migrate]),
+      calls.filter((m) => m.op === 'download').length,
+    ]),
+    ['E:\\单次下载', 1, 2, [[false, false]], 7],
+  );
+  await click('已下载');
+  await tab.getByText('D:\\画册', { exact: true }).waitFor();
+  await tab
+    .locator('.job')
+    .getByText(/自选目录/)
+    .waitFor();
+  assert.equal(await tab.getByRole('button', { name: '移动到下载目录' }).count(), 0);
+  await tab.evaluate(() => {
+    calls.length = 0;
+  });
+  await click('阅读', '.book-row');
+  await tab.waitForSelector('.er-stage img');
+  assert.ok(await tab.evaluate(() => calls.some((m) => m.op === 'chunk')));
+  assert.ok(await tab.evaluate(() => !calls.some((m) => ['asset', 'download', 'text'].includes(m.op))));
+  await tab.locator('[data-r="back"]').click();
+  await click('Asako');
+  await tab.locator('dialog').waitFor({ state: 'hidden' });
+  assert.ok(await tab.evaluate(() => calls.some((m) => m.op === 'gallery' && m.offline)));
+  await click('删除下载');
+  await tab.getByText(/不删除自选目录/).waitFor();
+  await click('取消', 'dialog');
+  assert.deepEqual(errors, []);
+});
+
 test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅深色、站点切换和小窗', async (t) => {
   const { tab, click, shot, errors } = await mount(t);
   assert.equal(await tab.title(), 'ASV-Hentai');
@@ -590,7 +675,7 @@ test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅�
   await tab.evaluate(() => {
     window.pauseTransfers = true;
   });
-  await click('下载管理', '.synopsis');
+  await click('下载', '.synopsis');
   await click('下载管理', '#rail');
   await shot('jobs');
   await click('暂停');
@@ -604,16 +689,23 @@ test('真实 SDK：首次打开、搜索、收藏、阅读、离线续传、浅�
   await tab.locator('dialog').waitFor({ state: 'hidden' });
   assert.equal(await tab.evaluate(() => calls.find((c) => c.op === 'gallery').count), 7);
   assert.ok(await tab.evaluate(() => calls.find((c) => c.op === 'gallery').offline));
-  assert.equal(await tab.evaluate(() => calls.filter((c) => c.op === 'exportBook').length), 1);
+  assert.equal(await tab.evaluate(() => calls.some((c) => c.op === 'exportBook')), false);
+  await click('移动到下载目录');
+  await click('移动', 'dialog');
+  await tab
+    .locator('.job')
+    .getByText(/自选目录/)
+    .waitFor();
+  assert.equal(await tab.evaluate(() => calls.filter((c) => c.op === 'prepareBook' && c.migrate).length), 1);
   await click('打开所在目录');
   assert.ok(await tab.evaluate(() => calls.find((c) => c.op === 'openDir')?.prefix));
   await click('检查并补全缺页');
   await tab.getByText(/本机文件完整/).waitFor();
-  assert.equal(await tab.evaluate(() => calls.filter((c) => c.op === 'exportBook').length), 1);
-  await shot('saved150');
+  assert.equal(await tab.evaluate(() => calls.some((c) => c.op === 'exportBook')), false);
+  await shot('saved151');
   await tab.setViewportSize({ width: 360, height: 720 });
   assert.ok(await tab.locator('#page').evaluate((el) => el.scrollWidth <= el.clientWidth));
-  await shot('jobs-narrow150');
+  await shot('jobs-narrow151');
   await tab.setViewportSize({ width: 1220, height: 820 });
   await tab.locator('dialog').waitFor({ state: 'hidden' });
   await click('书签', '#rail');

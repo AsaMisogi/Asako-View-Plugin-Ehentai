@@ -1,6 +1,9 @@
 // 使用实际 IndexedDB / Blob 和人工构造的宿主回复。所有 URL 均被拦截，不接触真实站点。
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { chromium } from '../.work/node_modules/playwright-core/index.mjs';
 
 let browser;
@@ -482,6 +485,184 @@ test('已下载作品从本机生成小图，缺页不联网；原生离线打�
   ]);
 });
 
+test('边下边读共用同一次选址，等待绑定后才查盘；旧任务续传不会挪到新目录', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    const { Book, Downloads, record, patchBook } = await import('/library.js');
+    const gate = Promise.withResolvers(),
+      started = Promise.withResolvers(),
+      done = Promise.withResolvers();
+    window.reply = async (m) => {
+      if (m.op === 'prepareBook') {
+        if (m.legacy) return { custom: false, path: 'private' };
+        started.resolve();
+        await gate.promise;
+        return { custom: true, path: 'external' };
+      }
+      if (m.op === 'scan') return [1, 2, 3];
+      if (m.op === 'chunk') return sample;
+      throw Error('预期只读本地');
+    };
+    const tasks = new Downloads(() => {
+      if (!tasks.active && !tasks.queue.length) done.resolve();
+    });
+    tasks.add(item);
+    await started.promise;
+    const book = new Book(item);
+    const loaded = book.load(1);
+    // 让阅读器在模拟的系统目录操作期间进入调用，确保没有抢先读写私有内容。
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const before = calls.map((m) => m.op);
+    gate.resolve();
+    const blob = await loaded;
+    await done.promise;
+    const storage = record(item).job.storage;
+    patchBook(item, { job: { since: 1, original: false, done: 2 } });
+    await book.prepare();
+    return [
+      before,
+      calls.filter((m) => m.op === 'prepareBook').map((m) => m.legacy),
+      blob.size,
+      storage,
+      record(item).job.storage,
+    ];
+  });
+  assert.deepEqual(result, [['prepareBook'], [false, true], 12, 'external', 'private']);
+});
+
+test('旧窗口读到外部目录标记后改用分块；移动硬盘接回时点重试只读盘，不重新下载', async (t) => {
+  const tab = await mount(t);
+  const result = await tab.evaluate(async () => {
+    window.ready = Promise.resolve({ capabilities: { read_asset: true } });
+    window.asako.readAsset = () => {
+      throw Error('外部目录不能使用私有资源通道');
+    };
+    const { Book, patchBook } = await import('/library.js');
+    patchBook(item, { job: { since: 1, done: 3, original: false } });
+    const b = new Book(item);
+    let connected = false;
+    window.reply = (m) => {
+      if (m.op === 'asset') return { external: true };
+      if (m.op === 'chunk') {
+        if (!connected) throw Error('请接回移动硬盘');
+        return sample;
+      }
+      throw Error('不允许发出其他请求');
+    };
+    const error = await b.load(1).catch((e) => e.message);
+    connected = true;
+    const restored = await b.load(1, { retry: true });
+    return [error, await restored.text(), calls.map((m) => m.op)];
+  });
+  assert.deepEqual(result, ['请接回移动硬盘', 'GIF89a012345', ['asset', 'chunk', 'asset', 'chunk']]);
+});
+
+test('直存端到端：下载队列 → 真实宿主 → 重启插件 → 从自选目录读取改动后的书页和原生图集', async (t) => {
+  // 每个请求启动独立的宿主进程，避免内存对象令“重启仍指向同一书目”的断言假通过。
+  // 仅替换站点响应；创建目录、移动旧缓存、查盘、分块读取、原生图集都走实际代码。
+  const dir = mkdtempSync(resolve('.work/books-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'private');
+  const library = join(dir, '纸上旅行');
+  mkdirSync(library);
+  const cached = join(root, 'pages', 'eh-123-abcdef1234', 'normal');
+  mkdirSync(cached, { recursive: true });
+  writeFileSync(join(root, 'download-dir.txt'), library);
+  writeFileSync(join(cached, '1.gif'), 'GIF89a123456');
+  const script = join(dir, 'test.rhai');
+  writeFileSync(
+    script,
+    readFileSync('main.rhai', 'utf8')
+      .replaceAll('https_request(', 'fake_request(')
+      .replaceAll('https_download(', 'fake_download(') +
+      '\n' +
+      readFileSync('tests/native-fixture.rhai', 'utf8') +
+      '\nfn test_folder() { ' +
+      JSON.stringify(root) +
+      ' }\n'
+  );
+  const tab = await mount(t);
+  const actions = [];
+  await tab.exposeFunction('runNative', (message) => {
+    const out = JSON.parse(
+      execFileSync('.work/host/target/debug/host.exe', [script, root, 'handle'], {
+        input: JSON.stringify(message) + '\n',
+        encoding: 'utf8',
+        windowsHide: true,
+        maxBuffer: 4 << 20,
+      })
+    );
+    if (out.error) throw Error(out.error);
+    actions.push(...out.filter((a) => a.local));
+    return out.at(-1).data;
+  });
+  const result = await tab.evaluate(async () => {
+    const { Downloads, record } = await import('/library.js');
+    window.reply = (m) => runNative(m);
+    const data = {
+      ...item,
+      title: '沿海铁路',
+      previews: [1, 2, 3].map((page) => ({
+        page,
+        url: 'https://e-hentai.org/s/abcdef1234/123-' + page,
+      })),
+    };
+    const { promise, resolve } = Promise.withResolvers();
+    const tasks = new Downloads(() => {
+      if (!tasks.active && !tasks.queue.length) resolve();
+    });
+    tasks.add(data);
+    await promise;
+    return [
+      record(item).job,
+      calls
+        .filter((m) => m.op === 'download')
+        .map((m) => m.page)
+        .sort(),
+    ];
+  });
+  assert.equal(result[0].error, null, result[0].error || '');
+  assert.equal(result[0].storage, 'external');
+  assert.equal(result[0].done, 3);
+  assert.deepEqual(result[1], [2, 3]);
+  const images = (path) =>
+    readdirSync(path, { recursive: true })
+      .filter((n) => /\.(jpg|png|webp|gif)$/i.test(n))
+      .sort();
+  assert.deepEqual(images(root), []);
+  const files = images(library).map((n) => join(library, n));
+  assert.equal(files.length, 3);
+  assert.equal(readFileSync(files[0], 'utf8'), 'GIF89a123456');
+  // 改默认路径，且只在外部书目里更换第二页。读取到的必须是新内容，而非私有副本。
+  writeFileSync(join(root, 'download-dir.txt'), '');
+  writeFileSync(files[1], 'GIF89a' + 'x'.repeat(1048576) + 'L');
+  await tab.reload();
+  const readback = await tab.evaluate(async () => {
+    window.reply = (m) => runNative(m);
+    window.ready = Promise.resolve({ capabilities: { read_asset: true } });
+    window.asako.readAsset = () => {
+      throw Error('不能为外部图片复制私有文件');
+    };
+    const { Book, record, clearCache } = await import('/library.js');
+    const book = new Book(record(item).item);
+    await clearCache();
+    const blob = await book.load(2);
+    await book.native(2);
+    return [blob.size, await blob.slice(-1).text(), calls.map((m) => m.op)];
+  });
+  assert.deepEqual(readback, [1048583, 'L', ['clear', 'chunk', 'chunk', 'gallery']]);
+  assert.deepEqual(
+    actions.map((a) => a.page),
+    [2]
+  );
+  assert.deepEqual(
+    actions[0].local.map((f) => readFileSync(f).length),
+    [12, 1048583, 12]
+  );
+  assert.ok(actions[0].local.every((f) => f.includes(library)));
+  assert.deepEqual(images(root), []);
+});
+
 test('进度：在途预读提升、晚加入的订阅收到最新进度，分段计数不会出现负速度', async (t) => {
   const tab = await mount(t);
   const result = await tab.evaluate(async () => {
@@ -559,6 +740,7 @@ test('双路整本下载：有上限，暂停同时取消，重启先扫描，�
       if (!tasks.active && !tasks.queue.length) (pause ? idle : complete).resolve();
     });
     window.reply = async (m, { signal, onProgress }) => {
+      if (m.op === 'prepareBook') return { custom: true, path: 'D:\\测试' };
       if (m.op === 'scan') return pause ? [1] : [1, 2];
       peak = Math.max(peak, ++active);
       onProgress({ received: 5, total: 10 });
