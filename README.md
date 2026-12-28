@@ -1,6 +1,8 @@
 # ASV-Hentai
 
-[Asako View](https://github.com/AsaMisogi/Asako-View) 的 E-Hentai / ExHentai 阅读插件。打开 Asako View 的**插件市场**，点「探索发现」，搜索 **ASV-Hentai**。
+[Asako View](https://github.com/AsaMisogi/Asako-View) 的 E-Hentai / ExHentai 阅读插件，安装后可在 Windows 版 AsakoView 里浏览 E-Hentai 和 ExHentai。
+
+打开 Asako View 的**插件市场**，点「探索发现」，搜索 **ASV-Hentai**。
 
 **简体中文** · [日本語](README.ja.md) · [English](README.en.md)
 
