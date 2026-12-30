@@ -1,7 +1,8 @@
-import { setLanguage, htmlLocale } from './i18n.js';
+import { setLanguage, htmlLocale, locale } from './i18n.js';
 import { tr } from './messages.js';
 import { accountError } from './errors.js';
 import { parseGalleryURL, galleryURL } from './site.js';
+import { tagChinese } from './tags.js';
 import { filters, filterSummary, snapshot, sameSearch, editGalleryFilters } from './search.js';
 import { openReader } from './reader.js';
 import {
@@ -116,6 +117,11 @@ const info = (label, value) => h('span', 'metric', h('small', '', label), value 
 const buttons = (...items) => h('div', 'actions', ...items);
 const sub = (name, ...content) => h('div', 'bar', h('h2', '', name), ...content);
 const toTag = (tag) => (tag.includes(':') ? tag.replace(/^([^:]+):(.+)$/, '$1:"$2$"') : '"' + tag + '"');
+// 只为显示层附加释义。即使两个标签的中文相同，也必须保留命名空间；
+// 点击、收藏、屏蔽和站点操作始终闭包引用原始 tag，绝不从显示文本反查。
+const tagGloss = (tag) => (locale() === 'zh' ? tagChinese(tag) : '');
+const tagLabel = (tag) => text(tagGloss(tag), tag);
+const tagSummary = (tags) => tags?.slice(0, 5).map(tagLabel).join('　');
 let me = {},
   here,
   stack = [],
@@ -402,9 +408,10 @@ const forget = (q) =>
     'search',
     recent().filter((s) => s !== q),
   );
-const shortcutTitle = (s) => s.name || s.tag || s.query || filterSummary(s, categories) || tr('全部画廊');
+const shortcutTitle = (s) =>
+  s.name || (s.tag && tagLabel(s.tag)) || s.query || filterSummary(s, categories) || tr('全部画廊');
 const shortcutDetail = (s) =>
-  text(s.name && (s.tag || s.query), s.feed === 'watched' && tr('关注更新'), filterSummary(s, categories));
+  text(s.name && (s.tag ? tagLabel(s.tag) : s.query), s.feed === 'watched' && tr('关注更新'), filterSummary(s, categories));
 function submitSearch(r, preserveDraft = false) {
   closeSuggestions();
   // 分类与重置只改变已提交的检索，不是提交搜索框里尚未完成的草稿。
@@ -506,7 +513,8 @@ function searchHub(tab = 'history') {
     ]);
   };
   const rename = (s) => {
-    const field = input(tr('显示名称'), shortcutTitle(s));
+    // 重命名时不要把自动附加的释义保存成用户自己的别名。
+    const field = input(tr('显示名称'), s.name || s.tag || shortcutTitle(s));
     field.maxLength = 80;
     const save = btn(
       tr('保存'),
@@ -524,7 +532,7 @@ function searchHub(tab = 'history') {
     };
     modal(
       tr('重命名'),
-      h('div', 'stack', field, h('small', 'muted', s.tag || s.query || filterSummary(s, categories))),
+      h('div', 'stack', field, h('small', 'muted', s.tag ? tagLabel(s.tag) : s.query || filterSummary(s, categories))),
       [btn(tr('取消'), null, again), save],
     );
     field.select();
@@ -670,7 +678,7 @@ function suggestions(field, remote = false) {
       const tags = await api(current()).suggest(part, control.signal);
       if (!control.signal.aborted && tip.isConnected)
         for (const tag of tags.slice(0, 7))
-          add(tag, 'tag', () => search(q.slice(0, -part.length) + toTag(tag)));
+          add(tagLabel(tag), 'tag', () => search(q.slice(0, -part.length) + toTag(tag)));
     } catch {
       /* 补全是可选增强，失败后仍可用回车搜索。 */
     }
@@ -704,75 +712,64 @@ function setBars(hidden, fromHost = false) {
     if (dy) pageMotion = page.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
       { duration: 185, easing: getComputedStyle(bar).getPropertyValue('--ease-out') });
   }
-  if (exitCorner) exitCorner.hidden = !hidden || !document.fullscreenElement;
   reader.dispatchEvent(new CustomEvent('bars', { detail: hidden }));
   if (linked && !fromHost)
     chrome.webview.postMessage({ type: 'view_bars', collapsed: hidden });
 }
 function syncFullscreen() {
   const full = !!document.fullscreenElement;
-  exitCorner.hidden = !full || !collapsed;
+  labelButton(exitCorner, '', tr('退出全屏 (Esc)'));
   for (const b of document.querySelectorAll('button.fullscreen')) {
-    b.replaceChildren(icon(full ? 'restore' : 'fullscreen'));
-    labelButton(b, '', full ? tr('退出全屏 (Esc)') : tr('进入全屏 (Shift+F)'));
-    b.setAttribute('aria-pressed', String(full));
+    labelButton(b, '', full ? tr('退出全屏 (Esc)') : tr('进入沉浸全屏'));
+    if (b.getAttribute('aria-pressed') !== String(full)) {
+      b.replaceChildren(icon(full ? 'restore' : 'fullscreen'));
+      b.setAttribute('aria-pressed', String(full));
+      b.onclick = full ? exitFullscreen : enterFullscreen;
+    }
   }
 }
-async function toggleFullscreen() {
+// 只有工具栏上的四角图标能申请全屏。收起按钮、画布点击和快捷键都不调用它。
+// 全屏对象是文档根而非阅读器，关书、打开弹窗和换路由都无需退出。
+async function enterFullscreen() {
   try {
-    // 全屏的对象是文档根而非阅读器。关书、打开弹窗和换路由都无需退全屏。
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else await document.documentElement.requestFullscreen();
+    await document.documentElement.requestFullscreen();
   } catch {
     toast(tr('当前无法进入全屏，请在单个窗格中重试。'));
   }
 }
+async function exitFullscreen() {
+  // Esc 与右上角按钮可能先后到达，迟到的退出动作绝不能再次进入全屏。
+  if (!document.fullscreenElement) return;
+  try {
+    await document.exitFullscreen();
+  } catch {
+    if (document.fullscreenElement) toast(tr('请按 Esc 退出全屏。'));
+  }
+}
 function bindView(context) {
   linked = context.capabilities?.view_controls === true;
-  let immersive = false, beforeImmersive = false;
+  if (!linked) return;
   const port = chrome.webview;
   const register = () => port.postMessage({ type: 'view_bars', collapsed });
-  if (linked) {
-    collapsed = !!context.barsCollapsed;
-    // 工具栏隐藏后仍保留退出路径。鼠标靠近右上角或键盘聚焦才显形，
-    // 不在漫画上常驻图标；触屏没有悬停，直接显示。
-    exitCorner = btn('', 'restore', toggleFullscreen, 'fullscreen exit-corner');
-    exitCorner.hidden = true;
-    document.body.append(exitCorner);
-    register();
-    // 初始化可能横跨一次切签。后台挂载不能修改窗口，回来后重新认领当前视图。
-    window.addEventListener('asako:active', () => {
-      if (window.asako.active) register();
-    });
-    document.addEventListener('fullscreenchange', () => {
-      syncFullscreen();
-      port.postMessage({ type: 'view_fullscreen' });
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey ||
-          e.target.closest('input, textarea, select, [contenteditable]') || $('#dialog').open) return;
-      if (e.shiftKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        if (!e.repeat) toggleFullscreen();
-      }
-    }, true);
-  }
-  const apply = (data) => {
-    if (typeof data.immersive === 'boolean' && immersive !== data.immersive) {
-      // F10 改的是窗口模式，不是工具栏。进出时主动同步一次目标值，让模式内
-      // 的 F11 从实际显示状态反转；普通 context 回声只落地，不再回发。
-      immersive = data.immersive;
-      if (immersive) beforeImmersive = collapsed;
-      setBars(immersive || beforeImmersive);
-    } else if (linked && typeof data.barsCollapsed === 'boolean') {
+  collapsed = window.asakoContext?.barsCollapsed ?? !!context.barsCollapsed;
+  exitCorner = btn('', 'restore', exitFullscreen, 'exit-corner', tr('退出全屏 (Esc)'));
+  document.body.append(exitCorner);
+  register();
+  // 初始化可能横跨一次切签。后台挂载不能修改窗口，回来后重新认领当前视图。
+  window.addEventListener('asako:active', () => {
+    if (window.asako.active) register();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    syncFullscreen();
+    port.postMessage({ type: 'view_fullscreen' });
+  });
+  port.addEventListener('message', ({ data }) => {
+    // 只接收工具栏自身的目标值。宿主的 F10 窗口模式、全屏切换都不改工具栏。
+    if (data.type === 'context' && typeof data.barsCollapsed === 'boolean') {
       setBars(data.barsCollapsed, true);
     }
-  };
-  apply(window.asakoContext || context);
-  port.addEventListener('message', ({ data }) => {
-    if (data.type === 'context') apply(data);
     if (data.type === 'exit_fullscreen' && document.fullscreenElement) {
-      toggleFullscreen();
+      exitFullscreen();
       if (data.reason === 'split') toast(tr('当前无法进入全屏，请在单个窗格中重试。'));
     }
   });
@@ -876,7 +873,7 @@ function buildToolbar() {
     };
   }
   bar.append(menu, btn('', 'back', previous, 'back'), reload, holder, h('div', 'spacer'), privacy, display);
-  if (linked) bar.append(btn('', 'fullscreen', toggleFullscreen, 'fullscreen'));
+  if (linked) bar.append(btn('', 'fullscreen', null, 'fullscreen'));
   bar.append(btn('', 'up', () => setBars(true), 'collapse-bars'));
   const show = btn('', 'caret', () => setBars(false), 'restore-bars');
   $('#desk').append(show);
@@ -1465,7 +1462,7 @@ function paintGallery(r, heading, tools, body, signal) {
           : text(b.uploader, b.posted);
         readingProgress(art, b, record(b).page);
         old.querySelector('.meta .ellipsis').textContent = text(category(b.category), lang(b.language));
-        old.querySelector('.by.ellipsis').textContent = b.tags.slice(0, 5).join('   ');
+        old.querySelector('.by.ellipsis').textContent = tagSummary(b.tags);
       }
     }
     if (favorites && usesPostedOrder(r)) reorder(false);
@@ -1736,7 +1733,7 @@ function galleryTile(item) {
         ? text(favoriteDate(item, r), item.uploader)
         : text(item.uploader, item.posted),
     ),
-    h('div', 'by ellipsis', item.tags?.slice(0, 5).join('   ')),
+    h('div', 'by ellipsis', tagSummary(item.tags)),
   );
   const b = h('button', 'tile', art, label);
   b.title = titleOf(item);
@@ -2540,7 +2537,7 @@ function read(item, start = 1) {
     root: reader,
     collapsed,
     setBars,
-    fullscreen: linked ? btn('', 'fullscreen', toggleFullscreen, 'fullscreen') : null,
+    fullscreen: linked ? btn('', 'fullscreen', null, 'fullscreen') : null,
     title: titleOf(item),
     pages: item.pages,
     start,
@@ -2802,7 +2799,7 @@ async function drawDetail(r, signal) {
     );
   if (b.parent) tabs.before(btn(tr('查看上一版'), 'history', () => details(b.parent), 'link'));
   if (b.tags?.length)
-    tabs.before(h('div', 'tags', ...b.tags.map((tag) => btn(tag, null, () => tagActions(b, tag), 'chip'))));
+    tabs.before(h('div', 'tags', ...b.tags.map((tag) => tagChip(b, tag))));
 
   const marks = buttons();
   function reflect(saved) {
@@ -3213,6 +3210,12 @@ function moreActions(b) {
     ),
   );
 }
+function tagChip(b, tag) {
+  const zh = tagGloss(tag);
+  const chip = btn(zh || tag, null, () => tagActions(b, tag), 'chip', text(zh, tag));
+  if (zh) chip.append(h('span', 'tag-original', tag));
+  return chip;
+}
 function tagActions(b, tag) {
   const action = (label, symbol, fn) =>
     btn(
@@ -3237,7 +3240,7 @@ function tagActions(b, tag) {
     h(
       'div',
       'stack',
-      h('strong', '', tag),
+      h('strong', '', tagLabel(tag)),
       btn(
         tr('精确搜索'),
         'search',
@@ -3287,7 +3290,7 @@ async function renderTags(r, body, signal) {
       h(
         'div',
         'entry',
-        btn(t.tag, 'tag', () => search(toTag(t.tag), true), 'link'),
+        btn(tagLabel(t.tag), 'tag', () => search(toTag(t.tag), true), 'link'),
         h(
           'span',
           'muted',
@@ -3297,7 +3300,7 @@ async function renderTags(r, body, signal) {
           '',
           'trash',
           () =>
-            confirm(tr('移除该标签？'), t.tag, tr('移除'), async () => {
+            confirm(tr('移除该标签？'), tagLabel(t.tag), tr('移除'), async () => {
               await service.removeTag(t.id);
               if (!signal.aborted) refresh();
             }),
@@ -3991,7 +3994,7 @@ function settings(relabel = false, changes = { before: { ...prefs }, dirty: new 
     tr('设置'),
     content,
     [
-      h('small', 'muted', tr('ASV-Hentai 1.7.0 · 推荐 AsakoView 1.6.0+')),
+      h('small', 'muted', tr('ASV-Hentai 1.7.1 · 推荐 AsakoView 1.6.0+')),
       h('div', 'spacer'),
       btn(tr('完成'), 'tick', dismiss, 'primary'),
     ],

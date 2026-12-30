@@ -204,6 +204,10 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
             }
           }
           if (m.op === 'text') data = m.url.includes('/g/') ? detail : list;
+          if (m.json?.method === 'tagsuggest')
+            data = JSON.stringify({ tags: [{ ns: 'other', tn: 'full color' }] });
+          if (m.url?.includes('/mytags?'))
+            data = '<div id="usertags_outer"><div id="usertag_5"><span id="tagpreview_5" title="other:full color"></span><input id="tagwatch_5" checked></div></div>';
           if (m.url === 'https://e-hentai.org/home.php') {
             if (window.homeError) return dispatch({ type: 'reply', id, error: window.homeError });
             data = window.homeHTML ??
@@ -445,6 +449,7 @@ for (const [system, lang, settings, login, cancel, favorites, more, save, start]
     await tab.locator('.tile').first().click();
     await tab.waitForSelector('.preview img[src]');
     await tab.getByRole('button', { name: start, exact: true }).waitFor();
+    assert.equal(await tab.locator('.tags .tag-original').count(), lang === 'zh' ? 2 : 0);
     await click(more);
     await tab.getByRole('menuitem', { name: save, exact: true }).waitFor();
     await capture('download');
@@ -722,6 +727,32 @@ test('真实 SDK：共享读取串行、前台翻页优先、取消登记时仍�
     ['asset-1', 'asset-2', 'asset-3'],
   );
   assert.equal(await tab.evaluate(() => calls.some((c) => c.op === 'chunk')), false);
+  assert.deepEqual(errors, []);
+});
+
+test('中英标签：详情、收藏、建议和关注显示释义，精确检索与存储保留原标签', async (t) => {
+  const { tab, click, shot, errors } = await mount(t, true, false, false, 'zh-CN', true);
+  await click('切换到列表');
+  assert.match(await tab.locator('.tile .by.ellipsis').first().innerText(), /中文 · language:chinese/);
+  await tab.locator('.tile').first().click();
+  await tab.locator('.tags').waitFor();
+  await tab.waitForSelector('.preview img[src]');
+  await shot('tags-bilingual');
+  await click('画集 · other:artbook', '.tags');
+  assert.equal(await tab.locator('dialog strong').innerText(), '画集 · other:artbook');
+  await click('收藏标签', 'dialog');
+  await tab.locator('#rail .shortcut').filter({ hasText: '画集 · other:artbook' }).waitFor();
+  const saved = await tab.evaluate(() => JSON.parse(localStorage.getItem('shiori.1.quick')));
+  assert.deepEqual(saved[0], { tag: 'other:artbook', query: 'other:"artbook$"' });
+  await click('标签收藏', '#rail');
+  await click('画集 · other:artbook', 'dialog');
+  assert.equal(await tab.inputValue('#query'), 'other:"artbook$"');
+  await tab.fill('#query', 'tree ful');
+  await click('全彩 · other:full color', '.suggestions');
+  assert.equal(await tab.inputValue('#query'), 'tree other:"full color$"');
+  await click('关注标签', '#rail');
+  await click('全彩 · other:full color', '#page');
+  assert.equal(await tab.inputValue('#query'), 'other:"full color$"');
   assert.deepEqual(errors, []);
 });
 
@@ -1117,7 +1148,7 @@ test('右键打开收藏选择器，首次勾选云端夹；过时的卡片左�
   assert.deepEqual(errors, []);
 });
 
-test('原生与扩展工具栏双向联动，全屏跨书库、详情和阅读器，旧宿主不显示全屏', async t => {
+test('工具栏与沉浸全屏独立：只有图标能进入，跨页面保持，收起时仍可直接退出', async t => {
   const old = await mount(t)
   assert.equal(await old.tab.locator('.fullscreen').count(), 0)
   assert.deepEqual(await old.tab.evaluate(() => window.controls), [])
@@ -1129,20 +1160,30 @@ test('原生与扩展工具栏双向联动，全屏跨书库、详情和阅读�
   await tab.fill('#query', 'draft')
   await sync(true)
   await tab.locator('#toolbar').waitFor({state:'hidden'})
+  const full = () => tab.evaluate(() => document.fullscreenElement === document.documentElement)
+  assert.equal(await full(), false)
+  assert.equal(await tab.locator('.exit-corner').isVisible(), false)
   await tab.click('.restore-bars')
   await tab.locator('#toolbar').waitFor()
   assert.equal(await tab.inputValue('#query'), 'draft')
   assert.deepEqual(await posted(), [['view_bars', false]])
+  await tab.keyboard.press('Shift+F')
+  await tab.click('.collapse-bars')
+  await tab.click('.restore-bars')
+  assert.equal(await full(), false)
+  assert.deepEqual(await posted(), [['view_bars', true], ['view_bars', false]])
   await tab.click('#toolbar .fullscreen')
   await tab.waitForSelector('#toolbar .fullscreen[aria-pressed=true]')
   await shot('view-library')
   await tab.locator('.tile').first().click()
   await click('开始阅读', '#page')
   await tab.waitForSelector('.er-page img')
-  assert.equal(await tab.evaluate(() => document.fullscreenElement === document.documentElement), true)
+  assert.equal(await full(), true)
   await shot('view-reader')
   await tab.click('.er-screen')
   await tab.waitForSelector('.er-quiet')
+  assert.equal(await full(), true)
+  assert.ok(await tab.locator('.exit-corner').isVisible())
   assert.deepEqual(await posted(), [['view_fullscreen', true], ['view_bars', true]])
   await sync(true)
   await sync(false)
@@ -1151,29 +1192,42 @@ test('原生与扩展工具栏双向联动，全屏跨书库、详情和阅读�
   await tab.keyboard.press('f')
   await tab.keyboard.press('f')
   assert.deepEqual(await posted(), [['view_bars', true], ['view_bars', false]])
-  await sync(false, true)
-  await tab.waitForSelector('.er-quiet')
-  assert.deepEqual(await posted(), [['view_bars', true]])
-  await sync(true, true) // F10 收起后的回声
-  await sync(false, true) // 仍在窗口内无边框模式，F11 应能直接展开
-  await tab.waitForSelector('.er-reader:not(.er-quiet)')
+  await tab.click('.er-top .fullscreen')
+  await tab.waitForSelector('.er-top .fullscreen[aria-pressed=false]')
+  await tab.keyboard.press('Shift+F')
+  await sync(false, true) // 原有的窗口内无边框模式不动工具栏
+  assert.equal(await tab.locator('.er-quiet').count(), 0)
   await sync(true, true)
   await sync(true, false)
-  assert.deepEqual(await posted(), [['view_bars', false]])
-  await sync(false)
-  await tab.setViewportSize({width:340,height:680})
-  assert.equal(await tab.locator('.er-top').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+  assert.equal(await tab.locator('.er-quiet').count(), 1)
+  await tab.click('.er-screen')
+  await tab.click('[data-r=focus]')
+  await tab.click('.er-screen')
+  assert.equal(await full(), false)
+  assert.deepEqual(await posted(), [['view_fullscreen', false], ['view_bars', false], ['view_bars', true], ['view_bars', false]])
+  for (const width of [550, 501, 391, 371, 350, 340, 320]) {
+    await tab.setViewportSize({width,height:680})
+    assert.ok(await tab.locator('[data-r=focus]').isVisible())
+    assert.ok(await tab.locator('.er-top .fullscreen').isVisible())
+    const overflow = await tab.locator('.er-top').evaluate(el => el.scrollWidth - el.clientWidth)
+    assert.ok(overflow <= 1, width + 'px 下顶栏溢出 ' + overflow + 'px')
+  }
+  await shot('view-reader-narrow')
+  await tab.click('.er-top .fullscreen')
+  await tab.waitForSelector('.er-top .fullscreen[aria-pressed=true]')
   await tab.keyboard.press('Backspace')
   await tab.waitForSelector('#toolbar .fullscreen[aria-pressed=true]')
+  assert.ok(await tab.locator('.collapse-bars').isVisible())
   await tab.evaluate(() => send({type:'exit_fullscreen'}))
   await tab.waitForSelector('#toolbar .fullscreen[aria-pressed=false]')
-  assert.deepEqual(await posted(), [['view_fullscreen', false]])
-  await tab.keyboard.press('Shift+F')
+  assert.deepEqual(await posted(), [['view_fullscreen', true], ['view_fullscreen', false]])
+  await tab.click('#toolbar .fullscreen')
   await tab.waitForSelector('#toolbar .fullscreen[aria-pressed=true]')
   await tab.keyboard.press('f')
-  await tab.hover('.exit-corner')
   await tab.click('.exit-corner')
   await tab.waitForSelector('.exit-corner', {state:'hidden'})
+  assert.equal(await full(), false)
+  assert.ok(await tab.locator('.restore-bars').isVisible())
   assert.deepEqual(await posted(), [['view_fullscreen', true], ['view_bars', true], ['view_fullscreen', false]])
   await tab.click('.restore-bars')
   await tab.emulateMedia({reducedMotion:'reduce'})

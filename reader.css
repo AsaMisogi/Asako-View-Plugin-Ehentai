@@ -767,8 +767,7 @@
     padding-inline: 5px;
     gap: 1px;
   }
-  .er-reader .er-line,
-  .er-reader [data-r='focus'] {
+  .er-reader .er-line {
     display: none;
   }
   .er-reader .er-title {
@@ -814,9 +813,10 @@
     gap: 1px;
   }
 }
-@media (max-width: 370px) {
+/* 窄窗不能让全屏键取代收起键。先压紧图标间距，标题不够展示时才让出空间。 */
+@media (max-width: 390px) {
   .er-reader .er-top .er-segment button {
-    min-width: 32px;
+    min-width: 30px;
     padding-inline: 4px;
     font-size: 12px;
   }
@@ -824,6 +824,17 @@
     min-width: 28px;
     padding-inline: 5px;
   }
+}
+@media (max-width: 349px) {
+  .er-reader .er-top {
+    padding-inline: 3px;
+    gap: 0;
+    justify-content: space-between;
+  }
+  .er-reader .er-top .er-segment button { min-width: 28px; }
+  .er-reader .er-top:has(.fullscreen) .er-title { display: none; }
+}
+@media (max-width: 370px) {
   .er-reader [data-r='contain'] {
     display: none;
   }

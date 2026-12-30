@@ -15,7 +15,7 @@ GUIDES = ('README.md', 'README.en.md', 'README.ja.md', 'WEB_LOGIN.md', 'CONTRIBU
             for lang in ('zh', 'ja', 'en')
             for feature in ('reader', 'login', 'favorites', 'filters', 'block', 'download')))
 ASSETS = ('plugin.toml', 'main.rhai', 'index.html', 'eh.svg', 'boot.js', 'app.js', 'library.js',
-          'i18n.js', 'messages.js', 'errors.js',
+          'i18n.js', 'messages.js', 'errors.js', 'tags.js',
           'search.js', 'search.css', 'favorites.js', 'favorites.css', 'rules.js',
           'ui.js', 'site.js', 'reader.js', 'style.css', 'reader.css', *GUIDES)
 

@@ -477,6 +477,7 @@ textarea {
 }
 .bars-hidden #desk > .restore-bars { display: flex; }
 .exit-corner {
+  display: none;
   position: fixed;
   z-index: 10;
   top: 0;
@@ -487,9 +488,11 @@ textarea {
   background: var(--elevated);
   box-shadow: var(--shadow-1);
 }
+/* 只在全屏且上下栏已收起时补一个专用退出键。放在两种视图外，不随关书消失。 */
+:fullscreen #shell.bars-hidden ~ .exit-corner { display: flex; }
 :fullscreen .bars-hidden #desk > .restore-bars { margin-right: 60px; }
 @media (hover: hover) and (pointer: fine) {
-  .exit-corner:not(:hover, :focus-visible) { opacity: 0; }
+  .exit-corner:not(:hover, :focus-visible) { opacity: .58; }
 }
 @media (hover: hover) {
   #desk > .restore-bars:hover { color: var(--accent-ink); background: var(--soft); }
@@ -1087,6 +1090,13 @@ textarea {
   border-radius: 99px;
   overflow-wrap: anywhere;
 }
+.chip .tag-original {
+  color: var(--muted);
+  border-left: 1px solid var(--edge);
+  padding-left: 7px;
+  font-size: 12.5px;
+  text-align: left;
+}
 @media (hover: hover) {
   .tags .chip:hover:not(:active) {
     background: var(--soft);
@@ -1464,9 +1474,6 @@ dialog::backdrop {
 }
 @media (max-width: 350px) {
   .modal { --modal-pad: 12px; }
-}
-@media (max-width: 495px) {
-  #toolbar .collapse-bars { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

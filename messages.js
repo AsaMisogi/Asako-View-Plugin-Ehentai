@@ -765,7 +765,8 @@ export const tr = translator({
     'Downloads, favorites and bookmarks will stay.',
     'ダウンロード、お気に入り、しおりは残ります。',
   ],
-  '进入全屏 (Shift+F)': ['Enter fullscreen (Shift+F)', '全画面表示 (Shift+F)'],
+  进入沉浸全屏: ['Enter fullscreen', '全画面表示'],
+  '请按 Esc 退出全屏。': ['Press Esc to exit fullscreen.', 'Esc キーで全画面表示を終了してください。'],
   '退出全屏 (Esc)': ['Exit fullscreen (Esc)', '全画面表示を終了 (Esc)'],
   '当前无法进入全屏，请在单个窗格中重试。': [
     'Fullscreen is unavailable. Try again in a single pane.',
@@ -773,9 +774,9 @@ export const tr = translator({
   ],
   '展开工具栏 (F)': ['Show toolbar (F)', 'ツールバーを表示 (F)'],
   '收起工具栏 (F)': ['Hide toolbar (F)', 'ツールバーを隠す (F)'],
-  'ASV-Hentai 1.7.0 · 推荐 AsakoView 1.6.0+': [
-    'ASV-Hentai 1.7.0 · AsakoView 1.6.0+ recommended',
-    'ASV-Hentai 1.7.0 · AsakoView 1.6.0 以降を推奨',
+  'ASV-Hentai 1.7.1 · 推荐 AsakoView 1.6.0+': [
+    'ASV-Hentai 1.7.1 · AsakoView 1.6.0+ recommended',
+    'ASV-Hentai 1.7.1 · AsakoView 1.6.0 以降を推奨',
   ],
   '登录状态已改变，下载已暂停。': [
     'Sign-in changed. Downloads paused.',

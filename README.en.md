@@ -27,8 +27,8 @@ Use the wheel to turn pages in single-page or two-page mode, or scroll continuou
 - Press `1`, `2` or `3` for single pages, spreads or vertical scrolling. Press `T` to show the thumbnail strip and scroll over it to find a page.
 - `←` / `→` turn pages, even after clicking a button or empty space. In a page field or slider, the arrows still edit that control. Fast turns skip intermediate requests in the same frame and briefly hold the last image to reduce flicker.
 - `B` adds a bookmark, `G` jumps to a page, `Ctrl + wheel` zooms and `Backspace` goes back.
-- **Toolbars:** Press `F` or click the center of the page. In the library, use the arrow at the top right. On supported hosts, the native button and `F11` toggle the same controls for this tab only.
-- **Borderless fullscreen:** In a single pane, click the fullscreen icon at the top right or press `Shift+F`. The library, search, details and reader fill the display without the window title, native tabs or sidebars. Press `Esc` to exit or move to the top-right corner to find the exit button when the toolbar is hidden. Use `Alt+Tab` to switch apps. Switching Asako tabs exits fullscreen.
+- **Toolbars:** Click the up arrow at the top right, press `F` or click the center of the page. On supported hosts, the native button and `F11` toggle the same controls for this tab only. This never changes the window size or fullscreen state.
+- **Borderless fullscreen:** Use the four-corner icon at the top right to enter fullscreen in a single pane. The library, search, details and reader fill the display without the window title, native tabs or sidebars. Press `Esc` or click the top-right exit icon, which stays available when the toolbar is hidden. Use `Alt+Tab` to switch apps. Switching Asako tabs exits fullscreen.
 - **Open in Asako** uses the built-in viewer. It can load online pages on demand or open a completed download directly. To resume an offline gallery in the plugin, go to **Downloads → Read**.
 
 > Fullscreen and native toolbar sync require an Asako View build with `view_controls`. If the fullscreen icon is absent, use `F` for plugin toolbars or `F10` for the existing in-window borderless view. Native tooltip placement requires a host update.
@@ -55,6 +55,8 @@ At the bottom left, choose **Sign in → Web sign-in → Open sign-in window**. 
 ## Refine a search
 
 Press `/` to search. Use the funnel to combine categories, language, page count and minimum rating. Filters carry over to your next search. **Reset filters** clears them but keeps your keywords. Choose **Pin search** to reuse a search or **Save tag** on a gallery page to keep a tag handy.
+
+In the Chinese interface, an offline glossary adds Chinese labels alongside common tags in gallery details, lists, suggestions, saved tags and watched tags. Searches, saved tags and block rules still use the original tag.
 
 <details>
 <summary>Example: Japanese galleries with 20–60 pages and at least four stars</summary>

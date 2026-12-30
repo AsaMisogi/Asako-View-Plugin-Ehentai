@@ -1412,6 +1412,7 @@ export function openReader({
       return;
     if (e.key === 'Control') resetGesture();
     if (e.altKey || e.metaKey || e.isComposing || e.target.isContentEditable) return;
+    if (e.shiftKey && e.key.toLowerCase() === 'f') return;
     if (!['a', 'f', 'f10'].includes(e.key.toLowerCase())) setAuto(false);
     if (e.target === field) {
       if (e.key === 'Escape') field.value = String(page);
@@ -1675,7 +1676,7 @@ export function openReader({
     scheduleLayout();
   });
   apply();
-  hiding(collapsed ?? !!opt.immersive, false);
+  hiding(!!collapsed, false);
   arrange();
   observer.observe(screen);
   return () => {
