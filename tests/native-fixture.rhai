@@ -125,7 +125,7 @@ fn fake_request(o) {
     if o.url.starts_with(forum() + "?showuser=") || o.url == forum() + "?view=full&showuser=314" {
         if !(o.url in [forum() + "?showuser=314", forum() + "?view=full&showuser=314"]) || o.proxy != "direct" || o.session != ()
             || o.capture_session != () || o.form != () || o.method != ()
-            || o.headers["User-Agent"] != "ASV-Hentai/1.6.5"
+            || o.headers["User-Agent"] != "ASV-Hentai/1.7.0"
             || o.headers.Cookie != "ipb_member_id=314; ipb_pass_hash=fixtureOnly" {
             throw "资料请求越界";
         }
@@ -135,7 +135,7 @@ fn fake_request(o) {
     }
     if o.url == site(false) + "/home.php" {
         if o.proxy != "direct" || o.session != () || o.capture_session != () || o.form != () || o.method != ()
-            || o.headers["User-Agent"] != "ASV-Hentai/1.6.5"
+            || o.headers["User-Agent"] != "ASV-Hentai/1.7.0"
             || o.headers.Cookie != "nw=1; datatags=1; ipb_member_id=314; ipb_pass_hash=fixtureOnly" {
             throw "配额请求越界";
         }

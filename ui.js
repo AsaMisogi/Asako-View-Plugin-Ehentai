@@ -51,6 +51,8 @@ const icons = {
   pause: 'M8 5v14m8-14v14',
   play: 'M7 4l12 8-12 8Z',
   up: 'M6 15l6-6 6 6',
+  fullscreen: 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',
+  restore: 'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5',
   menu: 'M4 6h16M4 12h16M4 18h16',
   alert: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0ZM12 7v6m0 3v.2',
   more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',

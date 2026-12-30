@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""在扩展的 .work 中离线编译 AsakoView 1.6.0 的运行时与安装逻辑，不加载用户配置。"""
+"""在扩展的 .work 中离线编译 AsakoView 1.11 的运行时与安装逻辑，不加载用户配置。"""
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,6 +18,7 @@ asakoview-plugin={path="../../../Asako-View/crates/asakoview-plugin"}
 anyhow="1"
 serde_json="1"
 semver="1"
+percent-encoding="2"
 toml="0.9"
 tempfile="3"
 zip={version="9.10",default-features=false,features=["deflate-flate2-zlib-rs"]}
@@ -38,6 +39,7 @@ def section(source, start, end):
 # 复用宿主的路径、市场、解压和升级逻辑。私库只在本地模拟下载，
 # 同时检查宿主生成的仓库地址和大小限制；不使用凭据或网络客户端。
 market = read('asakoview-app/src/market.rs')
+discovery = read('asakoview-app/src/market/discovery.rs')
 package = read('asakoview-app/src/market/package.rs')
 version = read('asakoview-app/src/market/upgrade.rs')
 storage = read('asakoview-core/src/storage.rs')
@@ -58,16 +60,22 @@ use serde_json::{Value, json};
 const REPO: &str = "AsaMisogi/Asako-View-Plugin-Ehentai";
 fn tr(s: &str) -> &str { s }
 fn sample(_: &str) -> (&str, &[(&str, &str)]) { unreachable!() }
-fn client(_: u64) {}
-fn fetch(_: &(), url: &str, limit: u64) -> Result<Vec<u8>> {
-    ensure!(url == format!("https://codeload.github.com/{REPO}/zip/HEAD"));
-    let bytes = std::fs::read(std::env::args().nth(1).context("缺少模拟市场包")?)?;
-    ensure!(bytes.len() as u64 <= limit, "市场 ZIP 超限");
-    Ok(bytes)
+struct Offline;
+fn client(_: u64) -> Offline { Offline }
+impl Offline {
+    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        ensure!(url == format!("https://codeload.github.com/{REPO}/zip/HEAD"));
+        let bytes = std::fs::read(std::env::args().nth(1).context("缺少模拟市场包")?)?;
+        ensure!(bytes.len() as u64 <= limit, "市场 ZIP 超限");
+        Ok(bytes)
+    }
 }
 mod storage {
 ''' + section(storage, 'pub fn valid_component', 'fn options()') + '}\n'
-main += section(market, 'const MAX:', 'type SampleFiles')
+# 排除依赖窗口状态的来源标签，保留市场真实的分支编码和 HEAD 回退逻辑。
+main += section(market, 'const MAX:', '/// 来源由')
+main += section(market, '#[derive(Clone)]\npub struct Item', 'type SampleFiles')
+main += 'mod discovery { use super::*;\n' + section(discovery, 'fn path(', 'pub(super) fn metadata') + '}\n'
 main += section(market, 'pub fn repository(', 'fn candidates(')
 main += section(market, 'fn valid_path', 'pub fn examples')
 main += section(version, 'fn version(', '#[derive(Debug)]')

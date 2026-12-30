@@ -1,4 +1,95 @@
-/* 保留独立的收藏夹选择器；排序维度与方向用按钮，窄窗口可分行。 */
+/* 详情与卡片菜单共用一组按钮。名称是独立的点击区，长名称只在此处截断。 */
+.favorite-action {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+}
+.favorite-action .cloud-favorite {
+  flex: none;
+}
+.favorite-action .option {
+  flex: 1;
+  white-space: nowrap;
+}
+.favorite-action:has(.favorite-location) .cloud-favorite {
+  border-radius: var(--r-md) 0 0 var(--r-md);
+}
+.cloud-favorite[aria-busy] {
+  cursor: progress;
+  color: var(--accent-ink);
+}
+.btn.favorite-location {
+  min-width: 0;
+  max-width: 14em;
+  padding-inline: 10px;
+  gap: 5px;
+  font-size: 13px;
+  background: var(--soft);
+  color: var(--accent-ink);
+  border-left: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
+  border-radius: 0 var(--r-md) var(--r-md) 0;
+}
+.flag.local-favorite {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--r-sm);
+  padding: 3px 7px;
+}
+
+/* 编辑时一次看到十组；勾选、设为云端分别使用原生复选框和按钮。 */
+.folder-hint {
+  margin-top: 10px;
+}
+.folder-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.folder-choice {
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-md);
+  background: var(--panel);
+  border: 1px solid transparent;
+  padding-right: 5px;
+}
+.folder-choice .check {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 8px 9px 12px;
+}
+.folder-choice:has(:checked) {
+  background: var(--soft);
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.folder-primary,
+.btn.folder-promote {
+  font-size: 12.5px;
+  color: var(--accent-ink);
+  padding: 4px 7px;
+  border-radius: var(--r-sm);
+  min-height: 26px;
+}
+.folder-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.btn.folder-promote {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (hover: hover) {
+  .folder-choice:has(.check:hover) { border-color: var(--accent); }
+  .btn.favorite-location:not(:disabled):hover {
+    background: color-mix(in srgb, var(--soft), var(--accent) 10%);
+  }
+}
+@media (max-width: 490px) {
+  .folder-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 浏览时保留独立的筛选器；排序维度与方向用按钮，窄窗口可分行。 */
 .favorite-tools select {
   max-width: min(100%, 18em);
   text-overflow: ellipsis;

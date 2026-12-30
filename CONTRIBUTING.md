@@ -17,11 +17,12 @@
 
 - **翻译**：中文原文为键，译文按英文、日文排列。搜索、收藏、阅读器等模块就近维护自己的词条。动态值用 `{0}`、`{1}` 占位。只翻译界面，不翻译书名、用户输入、标签或文件路径。逻辑判断使用原始值，不能依赖译文。
 - **登录**：`web_login` 只返回登录动作，不在处理器内提前清空会话，否则宿主提交时会报 `stale_session`。成功后用 `status` 复读状态，不向页面回传登录 Cookie。账号变更时停止旧请求并清除旧会话引用。
-- **收藏**：宿主支持 `capture_session` 时，按站点和账号隔离收藏排序偏好，含重定向响应。只从同源会话读取允许的字段。临时 Cookie 和未声明此能力的宿主不走捕获逻辑。不要向图片节点转发论坛凭据。
+- **收藏**：宿主支持 `capture_session` 时，按站点和账号隔离收藏排序偏好，含重定向响应。只从同源会话读取允许的字段。临时 Cookie 和未声明此能力的宿主不走捕获逻辑。不要向图片节点转发论坛凭据。站点表单只有一个 `favcat`，不能为多选循环提交。回读确认后，才按会员、站点与画廊保存本机附加分组和书目摘要；不保存备注，不用本机分组推断云端状态。
+- **视图联动**：只在 `init.capabilities.view_controls` 为真时启用。以 `view_bars` 发送当前标签的目标状态，接收 `context.barsCollapsed` 时不要回发。全屏用用户操作触发的根元素 Fullscreen API，`fullscreenchange` 通知宿主 `view_fullscreen` 核对；宿主要求 `exit_fullscreen` 时退出。不要把 F10 的 `immersive`、整窗全屏和工具栏开关当成一个状态。
 
 ## 离线测试
 
-Windows 下把 Asako View 1.6.0 源码放在同级的 `Asako-View` 目录。需要 Edge、Node.js 22、Python 3.11+、与宿主匹配的 Rust 工具链及本机已缓存的依赖。以下命令在插件根目录运行：
+Windows 下把 Asako View 1.11.0 源码放在同级的 `Asako-View` 目录（用于编译测试宿主，不是插件最低运行版本）。需要 Edge、Node.js 22、Python 3.11+、与宿主匹配的 Rust 工具链及本机已缓存的依赖。以下命令在插件根目录运行：
 
 ```powershell
 npm install --prefix .work --no-audit --no-fund jsdom@26 playwright-core@1.54.2
@@ -29,10 +30,12 @@ python tests/host.py
 node --test tests/*.test.mjs
 python pack.py --check
 # 有上个版本的 ZIP 时，同时检查本地升级和切换到市场来源：
-python pack.py --check --upgrade-from ASV-Hentai-1.6.0.zip
+python pack.py --check --upgrade-from ASV-Hentai-1.6.5.zip
 ```
 
 测试在 `.work` 中编译宿主插件运行时和安装、路径、市场校验逻辑，使用临时目录和合成数据。覆盖安装、取消登录、保存与恢复会话、退出、目录直存、缓存迁移、原生图集和阅读交互。系统目录选择、资源管理器和在线响应由测试替身提供。真实网页登录与站点权限需另行手动验证。
+
+Edge 用例验证插件端的工具栏消息、全屏和跨路由行为；检查窗口边界必须用提供 `view_controls` 的主程序。在单窗格中从书库进入全屏，依次打开详情和阅读器，检查四边没有宿主栏；按 F11 后直接用方向键翻页，按 Esc 确认还原窗口。原生提示要在有可见 WebView2 的页面悬停测试。
 
 界面测试会把三语演示图保存到 `.work/demo-*.png`。更新指南时只挑选已检查的演示图放入 `docs/images/`，并在三份指南中标明虚构数据。不要提交个人记录、凭据、`.work` 或本地 ZIP。
 

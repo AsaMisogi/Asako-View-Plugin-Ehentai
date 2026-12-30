@@ -414,7 +414,26 @@ export const tr = translator({
   '已收藏': ['Favorited', '追加済み'],
   '收藏': ['Favorite', 'お気に入りに追加'],
   '管理云端收藏': ['Manage favorite', 'お気に入りを編集'],
-  '加入云端收藏': ['Add to favorites', 'お気に入りに追加'],
+  '本机': ['Local', '本機'],
+  '管理分组': ['Manage folders', 'フォルダーを編集'],
+  '左键收藏到 0 号夹，右键选择收藏夹': [
+    'Click to save in folder 0. Right-click to choose folders.',
+    '左クリックでフォルダー 0 に追加、右クリックでフォルダーを選択',
+  ],
+  '修改收藏夹：{0}': ['Change folder: {0}', 'フォルダーを変更：{0}'],
+  '移除本机分组': ['Remove local folders', '本機のフォルダーから削除'],
+  '将同时从所有本机分组中移除。': [
+    'This gallery will also be removed from all local folders.',
+    'この作品は本機のすべてのフォルダーからも削除されます。',
+  ],
+  '云端已确认，但本机分组未能保存，请检查存储空间。': [
+    'Online status verified. Couldn’t save local folders. Check available storage.',
+    'サイトの状態を確認しました。本機のフォルダーを保存できませんでした。空き容量をご確認ください。',
+  ],
+  '收藏状态已更新，请手动刷新其他标签页。': [
+    'Favorites updated. Refresh your other tabs to see the changes.',
+    'お気に入りを更新しました。他のタブは手動で更新してください。',
+  ],
   '读取收藏夹…': ['Loading favorites…', 'お気に入りを読み込み中…'],
   '收藏备注': ['Favorite note', 'お気に入りのメモ'],
   '正在提交并核对收藏状态…': ['Saving and verifying…', '保存して確認中…'],
@@ -423,7 +442,7 @@ export const tr = translator({
     '保存結果が一致しません。お気に入りをご確認ください。',
   ],
   '已取消云端收藏': ['Removed from favorites', 'お気に入りから削除しました'],
-  '已更新云端收藏': ['Favorites updated', 'お気に入りを更新しました'],
+  '已更新收藏夹': ['Favorites updated', 'お気に入りを更新しました'],
   '未能确认收藏状态': ['Couldn’t verify this favorite', 'お気に入りの状態を確認できませんでした'],
   '关闭': ['Close', '閉じる'],
   '重新查看': ['Check again', '再確認'],
@@ -746,9 +765,17 @@ export const tr = translator({
     'Downloads, favorites and bookmarks will stay.',
     'ダウンロード、お気に入り、しおりは残ります。',
   ],
-  'ASV-Hentai 1.6.5 · 推荐 AsakoView 1.6.0+': [
-    'ASV-Hentai 1.6.5 · AsakoView 1.6.0+ recommended',
-    'ASV-Hentai 1.6.5 · AsakoView 1.6.0 以降を推奨',
+  '进入全屏 (Shift+F)': ['Enter fullscreen (Shift+F)', '全画面表示 (Shift+F)'],
+  '退出全屏 (Esc)': ['Exit fullscreen (Esc)', '全画面表示を終了 (Esc)'],
+  '当前无法进入全屏，请在单个窗格中重试。': [
+    'Fullscreen is unavailable. Try again in a single pane.',
+    '全画面表示にできません。分割表示を解除して再試行してください。',
+  ],
+  '展开工具栏 (F)': ['Show toolbar (F)', 'ツールバーを表示 (F)'],
+  '收起工具栏 (F)': ['Hide toolbar (F)', 'ツールバーを隠す (F)'],
+  'ASV-Hentai 1.7.0 · 推荐 AsakoView 1.6.0+': [
+    'ASV-Hentai 1.7.0 · AsakoView 1.6.0+ recommended',
+    'ASV-Hentai 1.7.0 · AsakoView 1.6.0 以降を推奨',
   ],
   '登录状态已改变，下载已暂停。': [
     'Sign-in changed. Downloads paused.',

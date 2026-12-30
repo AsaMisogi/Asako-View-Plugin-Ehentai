@@ -9,8 +9,10 @@ const { window } = new JSDOM('<dialog id="dialog"></dialog>', { url: 'https://te
 const { document, localStorage, Option, DOMParser } = window;
 Object.assign(globalThis, { window, document, localStorage, Option, DOMParser });
 const { put, patchBook, record } = await import('../library.js');
-const { favoriteItems, favoriteDate, favoriteFolder, favoriteTools, mergeFavorites, applyFavoriteOrder } =
-  await import('../favorites.js');
+const {
+  favoriteItems, favoriteDate, favoriteFolder, favoriteTools, mergeFavorites, applyFavoriteOrder,
+  folderPicker, extraFolders, extraFavorites, saveExtraFolders,
+} = await import('../favorites.js');
 test.beforeEach(() => localStorage.clear());
 
 const feed = 'favorites';
@@ -30,6 +32,50 @@ const controls = (r) => {
   favoriteTools(r, tools, {});
   return tools;
 };
+
+test('本机分组按站点与账号隔离，不存备注、云端状态和签名图片，不侵入书架、搜索或游标', () => {
+  const item = { ...book(8), cover: 'https://example.invalid/cover?secret', title: '海边',
+    note: 'private', favName: 'Travel', favcat: 2 };
+  saveExtraFolders('12', item, [0, 3]);
+  assert.deepEqual(record(item), {});
+  assert.deepEqual(extraFolders('12', item), [0, 3]);
+  assert.deepEqual(extraFolders('123', item), []);
+  assert.deepEqual(extraFolders('12', { ...item, site: 'ex' }), []);
+  assert.deepEqual(extraFolders('12', { ...item, token: '0123456780' }), []);
+  assert.doesNotMatch(JSON.stringify(localStorage), /secret|private|Travel|favcat/);
+  const r = { ...route({ items: [book(1)], next: 'next' }), query: '' };
+  assert.deepEqual(ids(extraFavorites('12', r)), [8]);
+  assert.deepEqual(ids(r.data.items), [1]);
+  assert.equal(r.data.next, 'next');
+  assert.deepEqual(extraFavorites('123', r), []);
+  assert.deepEqual(extraFavorites('12', { ...r, site: 'ex' }), []);
+  assert.deepEqual(extraFavorites('12', { ...r, query: 'tag:landscape' }), []);
+  assert.deepEqual(extraFavorites('12', { ...r, favcat: null }), []);
+  r.data.items.push(item);
+  assert.deepEqual(extraFavorites('12', r), [], '同一页的云端原件优先');
+  saveExtraFolders('12', item, []);
+  assert.equal(localStorage.length, 0);
+});
+
+test('移动云端位置时保留其余勾选，所有分组取消勾选时不能误提交或删除', (t) => {
+  const save = document.createElement('button');
+  const picker = folderPicker({ favcat: 3, favNames: ['收藏日期'] }, [0, 7], save);
+  document.body.append(picker.content);
+  t.after(() => picker.content.remove());
+  const boxes = picker.content.querySelectorAll('input');
+  assert.equal(boxes.length, 10);
+  assert.equal(boxes[0].parentElement.title, '收藏日期');
+  assert.deepEqual(picker.value(), [3, 0, 7]);
+  boxes[3].click();
+  assert.deepEqual(picker.value(), [0, 7]);
+  boxes[0].click();
+  boxes[7].click();
+  assert.deepEqual(picker.value(), []);
+  assert.ok(save.disabled);
+  boxes[9].click();
+  assert.deepEqual(picker.value(), [9]);
+  assert.ok(!save.disabled);
+});
 
 test('切换语言后按当前语言绘制排序和说明，账号自定名称、原始顺序与阅读日期不变', (t) => {
   t.after(() => setLanguage('zh'));

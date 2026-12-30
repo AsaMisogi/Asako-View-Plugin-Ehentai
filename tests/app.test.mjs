@@ -59,7 +59,7 @@ const detail = `<h1 id="gn">${titles[0]}</h1><h1 id="gj">夏の終わり</h1>
 <div id="taglist"><div id="td_artist:atelier"></div><div id="td_language:chinese"></div><div id="td_other:artbook"></div></div>
 <div id="gdt">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<a href="/s/afecef1234/1-${n}"><img src="https://ehgt.org/t/${n}.jpg"></a>`).join('')}</div>`;
 const file = async (name) => readFile(name, 'utf8');
-async function mount(t, web = false, shared = false, legacy = false, language = 'zh-CN', restored = false) {
+async function mount(t, web = false, shared = false, legacy = false, language = 'zh-CN', restored = false, controls = false) {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());
   const tab = await browser.newPage({ locale: language, viewport: { width: 1220, height: 820 } });
@@ -101,7 +101,7 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
   await tab.waitForLoadState('domcontentloaded');
   const initHost = () =>
     tab.evaluate(
-      ({ colors, list, detail, web, shared, restored }) => {
+      ({ colors, list, detail, web, shared, restored, controls }) => {
         const port = window.chrome.webview;
         const dispatch = (window.send = (data) => port.dispatchEvent(new MessageEvent('message', { data })));
         const sample = (n) => {
@@ -150,7 +150,10 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
         window.blocks = [];
         window.peak = 0;
         let active = 0;
-        port.postMessage = ({ data: m, id, type, assetId, offset, length }) => {
+        window.controls = [];
+        port.postMessage = ({ data: m, id, type, assetId, offset, length, collapsed }) => {
+          if (type === 'view_bars' || type === 'view_fullscreen')
+            window.controls.push([type, collapsed ?? !!document.fullscreenElement]);
           if (type === 'read_asset') {
             window.peak = Math.max(window.peak, ++active);
             window.blocks.push([assetId, offset, length]);
@@ -242,6 +245,8 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
               (ordered ? 'Favorited Time' : 'Published Time') +
               '</option></select></div>' +
               list;
+            if (window.emptyFolder && new URL(m.url).searchParams.get('favcat') === window.emptyFolder)
+              data = data.replace(list, '<table class="itg"></table>');
             if (window.lateDates) {
               data = data
                 .replace('Published Time', 'Favorited Time')
@@ -277,18 +282,22 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
           if (m.url?.includes('/gallerypopups.php')) {
             if (m.form) {
               favorite = m.form.favcat === 'favdel' ? null : m.form;
+              if (window.failReadBack) window.failFavoriteRead = true;
               data = '<p id="favorite-saved">ok</p>';
             } else if (window.failFavoriteRead) {
               window.failFavoriteRead = false;
               dispatch({ type: 'reply', id, error: 'Timeout' });
               return;
             } else {
+              if (window.savedElsewhere) favorite = window.savedElsewhere;
               // 新建时站点也会默认勾选 0 号收藏夹，不能误判成已收藏。
               const action = favorite
                 ? '<input type="radio" name="favcat" value="favdel">'
                 : '<input name="apply" value="Add to Favorites">';
               data = `<div id="galpop"><input type="radio" name="favcat" value="${favorite?.favcat ?? 0}" checked>
               ${action}<textarea name="favnote">${favorite?.favnote || ''}</textarea></div>`;
+              if (window.namedFavorite)
+                data += '<div class="nosel"><div><div>旅先スケッチ · ' + 'Atelier'.repeat(9) + '</div></div></div>';
             }
           }
           if (m.op === 'logout') signedIn = false;
@@ -355,10 +364,11 @@ async function mount(t, web = false, shared = false, legacy = false, language = 
         dispatch({
           type: 'init',
           colors,
-          capabilities: { web_login: web, read_bytes: shared, read_asset: shared, capture_session: web },
+          capabilities: { web_login: web, read_bytes: shared, read_asset: shared, capture_session: web, view_controls: controls },
+          immersive: false, barsCollapsed: false,
         });
       },
-      { colors, list, detail, web, shared, restored },
+      { colors, list, detail, web, shared, restored, controls },
     );
   await initHost();
   const click = (name, root = 'body') => tab.locator(root).getByRole('button', { name, exact: true }).click();
@@ -399,7 +409,7 @@ const languages = [
 ];
 for (const [system, lang, settings, login, cancel, favorites, more, save, start] of languages)
   test('跟随系统、登录和下载演示，切换语言保留书名和查询：' + lang, async (t) => {
-    const { tab, click, errors, initHost } = await mount(t, true, false, false, system);
+    const { tab, click, errors, initHost } = await mount(t, true, false, false, system, false, true);
     const tag = lang === 'zh' ? 'zh-CN' : lang;
     const check = async () => {
       assert.equal(await tab.locator('html').getAttribute('lang'), tag);
@@ -486,6 +496,18 @@ for (const [system, lang, settings, login, cancel, favorites, more, save, start]
     await tab.waitForSelector('.tile img[src]');
     await capture('favorites');
     await fit('#page, .favorite-tools, .favorite-sort');
+    await tab.evaluate(() => (window.namedFavorite = true));
+    await tab.locator('.tile').first().click();
+    await tab.locator('.synopsis .cloud-favorite').click({ button: 'right' });
+    for (const cat of [3, 0, 4]) await tab.locator(`.folder-choice input[value="${cat}"]`).check();
+    await capture('favorite-editor', 'dialog');
+    await fit('dialog, .modal, .folder-grid, .folder-choice');
+    await tab.locator('dialog footer .primary').click();
+    await tab.locator('.favorite-location').click();
+    await tab.locator('.folder-choice input[value="3"]').uncheck();
+    await tab.locator('dialog footer .primary').click();
+    await tab.locator('.favorite-location').getByText('+1').waitFor();
+    await fit('#page, .synopsis, .details .actions, .favorite-action');
     assert.deepEqual(errors, []);
   });
 
@@ -984,11 +1006,8 @@ test('默认收藏夹回读超时：只读重试，不重复提交或伪造收�
   await tab.evaluate(() => completeWeb(true));
   await tab.getByRole('button', { name: '管理账号' }).waitFor();
   await tab.locator('.tile').first().click();
+  await tab.evaluate(() => (window.failReadBack = true));
   await click('收藏', '#page');
-  await tab.locator('dialog select').waitFor();
-  assert.equal(await tab.getByText('取消收藏', { exact: true }).count(), 0);
-  await tab.evaluate(() => (window.failFavoriteRead = true));
-  await click('保存', 'dialog');
   await tab.getByText('未能确认收藏状态').waitFor();
   assert.equal(await tab.locator('#page .cloud-favorite').getAttribute('aria-pressed'), 'false');
   await click('重新查看');
@@ -1007,6 +1026,164 @@ test('默认收藏夹回读超时：只读重试，不重复提交或伪造收�
   assert.equal(await tab.locator('.tile .flag').count(), 1);
   assert.deepEqual(errors, []);
 });
+
+test('一键收藏：连点只写一次，点夹名增选本机分组、改云端位置，分组可见且可移除', async (t) => {
+  const { tab, click, shot, errors } = await mount(t, true, false, false, 'zh-CN', true);
+  await tab.locator('.tile').first().click();
+  await tab.locator('.cloud-favorite').evaluate((button) => {
+    button.click();
+    button.click();
+  });
+  const posted = () => tab.evaluate(() => calls.filter((c) => c.form).map((c) => c.form.favcat));
+  const folder = tab.locator('#page .favorite-location');
+  await folder.waitFor();
+  assert.equal(await tab.locator('dialog[open]').count(), 0);
+  assert.equal(await folder.innerText(), '收藏夹 0');
+  assert.deepEqual(await posted(), [0]);
+  await folder.click();
+  const box = (i) => tab.locator(`.folder-choice input[value="${i}"]`);
+  assert.ok(await box(0).isChecked());
+  await box(3).check();
+  await box(5).check();
+  await shot('favorites-multiple');
+  await click('保存', 'dialog');
+  await folder.getByText('+2').waitFor();
+  assert.deepEqual(await posted(), [0], '仅改本机分组不重写云端');
+  const network = await tab.evaluate(() => calls.filter((c) => c.op === 'text').length);
+  await tab.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) => k.includes('favoriteExtra.'));
+    const row = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify({ ...row, folders: [3, 5, 9] }));
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  });
+  await folder.getByText('+3').waitFor();
+  assert.equal(await tab.evaluate(() => calls.filter((c) => c.op === 'text').length), network);
+  await folder.click();
+  assert.ok(await box(3).isChecked());
+  await box(9).uncheck();
+  await tab.getByRole('button', { name: '将「收藏夹 3」设为云端收藏夹' }).click();
+  await box(0).uncheck();
+  await click('保存', 'dialog');
+  await folder.getByText('+1').waitFor();
+  assert.match(await folder.innerText(), /收藏夹 3/);
+  assert.deepEqual(await posted(), [0, 3]);
+  await tab.evaluate(() => (window.emptyFolder = '5'));
+  await click('云端收藏', '#rail');
+  await tab.locator('.favorite-tools select').selectOption('f5');
+  await tab.locator('.tile .local-favorite').waitFor();
+  assert.equal(await tab.locator('.tile').count(), 1);
+  await tab.locator('.tile').first().click({ button: 'right' });
+  await click('管理分组', 'dialog');
+  await click('取消收藏', 'dialog');
+  await click('移除', 'dialog');
+  await tab.locator('#page .empty').waitFor();
+  assert.deepEqual(await posted(), [0, 3, 'favdel']);
+  assert.equal(await tab.evaluate(() => Object.keys(localStorage).some((k) => k.includes('favoriteExtra.'))), false);
+  assert.deepEqual(errors, []);
+});
+
+test('收藏写入后回读不符：保留实际状态，不把未确认的附加分组写入本机', async (t) => {
+  const { tab, click, errors } = await mount(t, true, false, false, 'zh-CN', true);
+  await tab.locator('.tile').first().click();
+  await tab.locator('.synopsis .cloud-favorite').click({ button: 'right' });
+  await tab.locator('.folder-grid input[value="1"]').check();
+  await tab.locator('.folder-grid input[value="2"]').check();
+  await tab.evaluate(() => (window.savedElsewhere = { favcat: 8, favnote: '' }));
+  await click('保存', 'dialog');
+  await tab.getByText('收藏状态与预期不同，请重新检查收藏夹。').waitFor();
+  assert.equal(await tab.locator('#page .favorite-location').innerText(), '收藏夹 8');
+  assert.equal(await tab.evaluate(() => Object.keys(localStorage).some((k) => k.includes('favoriteExtra.'))), false);
+  assert.deepEqual(errors, []);
+});
+
+test('右键打开收藏选择器，首次勾选云端夹；过时的卡片左键不会覆盖站外备注和位置', async (t) => {
+  const { tab, click, errors } = await mount(t, true, false, false, 'zh-CN', true);
+  await tab.locator('.tile').first().click({ button: 'right' });
+  await tab.locator('dialog .cloud-favorite').click({ button: 'right' });
+  await tab.locator('.folder-grid').waitFor();
+  assert.equal(await tab.locator('.folder-grid input').count(), 10);
+  assert.equal(await tab.locator('.folder-grid input:checked').count(), 0);
+  assert.equal(await tab.getByRole('button', { name: '保存', exact: true }).isDisabled(), true);
+  await tab.locator('.folder-grid input[value="8"]').check();
+  assert.match(await tab.locator('.folder-hint').innerText(), /收藏夹 8/);
+  await click('关闭', 'dialog');
+  await tab.evaluate(() => (window.savedElsewhere = { favcat: 7, favnote: '保留已有备注' }));
+  await tab.locator('.tile').first().click({ button: 'right' });
+  await click('收藏', 'dialog');
+  await tab.locator('dialog .favorite-location').click();
+  assert.equal(await tab.getByPlaceholder('收藏备注').inputValue(), '保留已有备注');
+  assert.equal(await tab.locator('.folder-grid input:checked').inputValue(), '7');
+  assert.deepEqual(await tab.evaluate(() => calls.filter((c) => c.form)), []);
+  assert.deepEqual(errors, []);
+});
+
+test('原生与扩展工具栏双向联动，全屏跨书库、详情和阅读器，旧宿主不显示全屏', async t => {
+  const old = await mount(t)
+  assert.equal(await old.tab.locator('.fullscreen').count(), 0)
+  assert.deepEqual(await old.tab.evaluate(() => window.controls), [])
+  const {tab, click, shot, errors} = await mount(t, true, false, false, 'zh-CN', false, true)
+  const sync = (barsCollapsed, immersive = false) => tab.evaluate(
+    data => send(data), {type:'context', colors, barsCollapsed, immersive})
+  const posted = () => tab.evaluate(() => window.controls.splice(0))
+  assert.deepEqual(await posted(), [['view_bars', false]])
+  await tab.fill('#query', 'draft')
+  await sync(true)
+  await tab.locator('#toolbar').waitFor({state:'hidden'})
+  await tab.click('.restore-bars')
+  await tab.locator('#toolbar').waitFor()
+  assert.equal(await tab.inputValue('#query'), 'draft')
+  assert.deepEqual(await posted(), [['view_bars', false]])
+  await tab.click('#toolbar .fullscreen')
+  await tab.waitForSelector('#toolbar .fullscreen[aria-pressed=true]')
+  await shot('view-library')
+  await tab.locator('.tile').first().click()
+  await click('开始阅读', '#page')
+  await tab.waitForSelector('.er-page img')
+  assert.equal(await tab.evaluate(() => document.fullscreenElement === document.documentElement), true)
+  await shot('view-reader')
+  await tab.click('.er-screen')
+  await tab.waitForSelector('.er-quiet')
+  assert.deepEqual(await posted(), [['view_fullscreen', true], ['view_bars', true]])
+  await sync(true)
+  await sync(false)
+  await tab.waitForSelector('.er-reader:not(.er-quiet)')
+  assert.deepEqual(await posted(), [])
+  await tab.keyboard.press('f')
+  await tab.keyboard.press('f')
+  assert.deepEqual(await posted(), [['view_bars', true], ['view_bars', false]])
+  await sync(false, true)
+  await tab.waitForSelector('.er-quiet')
+  assert.deepEqual(await posted(), [['view_bars', true]])
+  await sync(true, true) // F10 收起后的回声
+  await sync(false, true) // 仍在窗口内无边框模式，F11 应能直接展开
+  await tab.waitForSelector('.er-reader:not(.er-quiet)')
+  await sync(true, true)
+  await sync(true, false)
+  assert.deepEqual(await posted(), [['view_bars', false]])
+  await sync(false)
+  await tab.setViewportSize({width:340,height:680})
+  assert.equal(await tab.locator('.er-top').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+  await tab.keyboard.press('Backspace')
+  await tab.waitForSelector('#toolbar .fullscreen[aria-pressed=true]')
+  await tab.evaluate(() => send({type:'exit_fullscreen'}))
+  await tab.waitForSelector('#toolbar .fullscreen[aria-pressed=false]')
+  assert.deepEqual(await posted(), [['view_fullscreen', false]])
+  await tab.keyboard.press('Shift+F')
+  await tab.waitForSelector('#toolbar .fullscreen[aria-pressed=true]')
+  await tab.keyboard.press('f')
+  await tab.hover('.exit-corner')
+  await tab.click('.exit-corner')
+  await tab.waitForSelector('.exit-corner', {state:'hidden'})
+  assert.deepEqual(await posted(), [['view_fullscreen', true], ['view_bars', true], ['view_fullscreen', false]])
+  await tab.click('.restore-bars')
+  await tab.emulateMedia({reducedMotion:'reduce'})
+  await tab.setViewportSize({width:360,height:700})
+  await sync(true)
+  assert.equal(await tab.locator('#toolbar').evaluate(el => el.getAnimations().length), 0)
+  await tab.keyboard.press('/')
+  assert.equal(await tab.evaluate(() => document.activeElement.id), 'query')
+  assert.deepEqual(errors, [])
+})
 
 test('跨窗口改语言后退出账号：安全关书，返回新语言的历史页', async (t) => {
   const { tab, click, errors } = await mount(t, true);
@@ -1256,8 +1433,8 @@ test('真实 SDK 对接 web_login：未登录时 EX 回退、取消、超时、�
   assert.ok(!(await tab.evaluate(() => JSON.stringify(localStorage).includes('dummy'))));
   await tab.locator('.tile').first().click();
   await tab.getByPlaceholder('跳到页码').fill('4');
-  await click('收藏', '#page');
-  await tab.locator('dialog select').selectOption('2');
+  await tab.locator('.synopsis .cloud-favorite').click({ button: 'right' });
+  await tab.locator('.folder-grid input[value="2"]').check();
   await tab.getByPlaceholder('收藏备注').fill('测试分组');
   await click('保存', 'dialog');
   await tab.locator('.synopsis .cloud-favorite[aria-pressed=true]').waitFor();

@@ -443,6 +443,56 @@ textarea {
   position: relative;
   z-index: 2;
   isolation: isolate;
+  transition: transform 185ms var(--ease), opacity 145ms ease, visibility 0s;
+}
+/* 保留搜索框、输入法与列表节点，切换时只改一次内容边距。收起后
+   留一个小把手，窄屏或无边框状态也能用鼠标找回搜索框。 */
+.bars-hidden #toolbar {
+  transform: translateY(-100%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 170ms var(--ease), opacity 145ms ease, visibility 0s 170ms;
+}
+.bars-hidden #page {
+  padding-block-start: 15px;
+  scroll-padding-block-start: 12px;
+}
+#desk > .restore-bars {
+  grid-area: 1 / 1;
+  place-self: start end;
+  margin-right: 18px;
+  position: relative;
+  z-index: 2;
+  min-height: 25px;
+  min-width: 44px;
+  padding: 3px;
+  background: var(--glass);
+  border: 1px solid var(--edge);
+  border-top: 0;
+  border-radius: 0 0 11px 11px;
+  box-shadow: var(--shadow-1);
+  color: var(--ink);
+  display: none;
+}
+.bars-hidden #desk > .restore-bars { display: flex; }
+.exit-corner {
+  position: fixed;
+  z-index: 10;
+  top: 0;
+  right: 0;
+  min-width: 48px;
+  min-height: 42px;
+  border-radius: 0 0 0 14px;
+  background: var(--elevated);
+  box-shadow: var(--shadow-1);
+}
+:fullscreen .bars-hidden #desk > .restore-bars { margin-right: 60px; }
+@media (hover: hover) and (pointer: fine) {
+  .exit-corner:not(:hover, :focus-visible) { opacity: 0; }
+}
+@media (hover: hover) {
+  #desk > .restore-bars:hover { color: var(--accent-ink); background: var(--soft); }
 }
 #toolbar::before {
   content: '';
@@ -1414,6 +1464,9 @@ dialog::backdrop {
 }
 @media (max-width: 350px) {
   .modal { --modal-pad: 12px; }
+}
+@media (max-width: 495px) {
+  #toolbar .collapse-bars { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

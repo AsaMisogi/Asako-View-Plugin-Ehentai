@@ -116,7 +116,7 @@ const icons = {
   minus: 'M5 12h14',
   contain: 'M9 4H4v5m16 0V4h-5M4 15v5h5m6 0h5v-5M8 8h8v8H8Z',
   width: 'M3 5v14M21 5v14M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3',
-  focus: 'M9 4H4v5m16 0V4h-5M4 15v5h5m6 0h5v-5',
+  focus: 'M6 15l6-6 6 6',
   retry: 'M21 5v6h-6m5.5-.5a8.5 8.5 0 1 0-.9 6',
 };
 function icon(id) {
@@ -417,6 +417,9 @@ function thumbnailRail({ find, on, active, pages, opt, slider, getThumbnail }) {
  */
 export function openReader({
   root,
+  collapsed,
+  setBars,
+  fullscreen,
   title,
   pages,
   start,
@@ -464,6 +467,7 @@ export function openReader({
     marks = find('.er-bookmarks');
   const flash = find('.er-flash'),
     info = find('.er-info');
+  if (fullscreen) ctl.focus.before(fullscreen);
   find('.er-title').textContent = find('.er-title').title = title;
   find('.er-total').textContent = ' / ' + pages;
   field.style.width = `${Math.max(2, String(pages).length) + 0.7}ch`;
@@ -473,11 +477,11 @@ export function openReader({
   let page = clamp(Math.round(start) || 1, 1, pages),
     lastPage,
     scrubbing = false;
-  let immersive = !!(opt.immersive ?? window.asakoContext?.immersive),
-    zoom = 1,
+  let zoom = 1,
     targetZoom = 1;
   let frame,
     zoomFrame,
+    barMotion,
     flashTimer,
     prefetchTimer,
     autoTimer,
@@ -501,6 +505,7 @@ export function openReader({
   const MiB = 1024 * 1024;
   function freeImage(record) {
     clearTimeout(record.watchdog);
+    if (bridge?.contains(record.image)) clearBridge();
     record.image?.removeAttribute('src');
     if (record.url) URL.revokeObjectURL(record.url);
     record.image = record.url = record.drawn = null;
@@ -521,24 +526,57 @@ export function openReader({
     unmount(record);
   }
 
-  // 当前组独占画布。新图各自就绪即显示，整组就绪仅用于决定是否播放翻页动效。
+  // 当前组独占页码、交互和进度。相邻翻页时，借用热池里刚显示的图遮住短暂的
+  // 读取/解码空隙，避免每翻一页都闪一次整屏底色。沿用加载框本来的 100ms
+  // 防闪期；连翻不续期，首张新图、出错或原图被淘汰都立刻交还画面。
   let target = [],
     epoch = 0,
     prefetchReady = false;
   let direction = 0,
     lastTurn = -Infinity,
-    entrance;
+    entrance,
+    bridge,
+    bridgeTimer;
+  const turnDuration = 110;
   const sameGroup = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
+  function clearBridge() {
+    if (!bridge) return;
+    clearTimeout(bridgeTimer);
+    bridge.remove();
+    bridge.replaceChildren();
+    bridge = null;
+  }
+  function bridgeTurn(next) {
+    if (next.some((n) => cache.get(n)?.decoded)) return clearBridge();
+    if (bridge || !target.length || !target.every((n) => cache.get(n)?.drawn)) return;
+    bridge = document.createElement('div');
+    bridge.className = 'er-bridge';
+    bridge.setAttribute('aria-hidden', 'true');
+    const left = screen.scrollLeft,
+      top = screen.scrollTop;
+    for (const n of target) {
+      // 只移节点，不截图、不复制位图，URL 仍由原记录管理。回翻时 reveal
+      // 会把同一个 img 直接移回画布。坐标要在新画布重置滚动位置之前读取。
+      const rec = cache.get(n);
+      const { node, drawn } = rec;
+      node.removeAttribute('data-page');
+      node.style.transform = `translate(${drawn.x - left}px, ${drawn.y - top}px)`;
+      bridge.append(node);
+      rec.node = rec.drawn = null;
+    }
+    screen.after(bridge);
+    bridgeTimer = setTimeout(clearBridge, 100);
+  }
   function commit() {
-    if (!target.every((n) => cache.get(n)?.decoded || cache.get(n)?.error)) return;
+    if (!bridge && !direction) return;
+    if (!target.some((n) => cache.get(n)?.decoded || cache.get(n)?.error)) return;
+    clearBridge();
+    // 双页中只有一侧先到时也要马上显示；不让后到的一侧再挪动正在读的那一侧。
     if (direction && !strip() && !reduced() && target.every((n) => cache.get(n).decoded)) {
       const dx = direction * (opt.rtl ? -6 : 6);
       entrance = stage.animate(
-        [
-          { transform: `translateX(${dx}px)`, opacity: 0.8 },
-          { transform: 'none', opacity: 1 },
-        ],
-        { duration: 110, easing: 'cubic-bezier(.2,.75,.3,1)' }
+        [{ transform: `translateX(${dx}px)` }, { transform: 'none' }],
+        { duration: turnDuration, easing: 'cubic-bezier(.2,.75,.3,1)' }
       );
     }
     direction = 0;
@@ -616,7 +654,10 @@ export function openReader({
         }
         clearTimeout(record.stall);
         record.pending = false;
-        schedule();
+        // 分页只有当前组需要显示，拿到字节即可解码，不必多等一帧。
+        // 条漫仍统一排版，以便同帧多页完成时补齐排队请求。
+        if (record.node && !strip() && active()) paint(n, record);
+        else schedule();
       } catch (error) {
         if (!current()) return;
         if (!active()) return discard(n);
@@ -805,7 +846,11 @@ export function openReader({
   function populate(numbers) {
     const first = numbers[0],
       last = numbers.at(-1);
-    if (!sameGroup(target, numbers)) {
+    const changed = !sameGroup(target, numbers);
+    // 同一帧可能有多次滚轮/按键输入。页码立即更新，未命中的大图只在下次
+    // 绘制时请求最终一组。初次打开、回翻热图和在途预读的提级都不等待。
+    const deferLoad = changed && target.length > 0 && !strip();
+    if (changed) {
       ++epoch;
       target = numbers;
       prefetchReady = false;
@@ -857,8 +902,10 @@ export function openReader({
       }
       // 可见页不排在预读之后。新组认领原记录后再提级，保留在途解码及其看门狗。
       if (!rec || (rec.start && visiblePending < 2)) {
-        if (!rec) rec = request(n, { queued: visiblePending >= 2 });
-        else {
+        if (!rec) {
+          rec = request(n, { queued: deferLoad || visiblePending >= 2 });
+          if (deferLoad) schedule();
+        } else {
           rec.epoch = epoch;
           rec.start();
         }
@@ -874,16 +921,18 @@ export function openReader({
       paint(n, rec);
     }
     commit();
-    if (!prefetchReady || performance.now() < quotaUntil || numbers.some((n) => !cache.get(n)?.decoded))
-      return;
+    if (performance.now() < quotaUntil || numbers.some((n) => !cache.get(n)?.decoded)) return;
     // 距离决定阶段而不是份数：下一组保留可直接挂载的图片，更远处只占磁盘。
     // 不提供 stage 的独立阅读器仍按原来的 30 页窗口加载压缩 Blob。
     const slots = opt.preload >= 4 && !opt.original ? 2 : 1;
     for (let n = last + 1; n <= Math.min(last + opt.preload, pages); n++) {
       const near = hot.has(n);
       let rec = cache.get(n);
+      // 160ms 停留期限制的是新预读。已经在下载或落盘的下一组可提前接手，
+      // 快翻时也能赶在下一次输入前解码；不扩大预读窗口或并发数。
+      if (!prefetchReady && !(near && (rec?.stageOnly || rec?.blob))) continue;
       if (rec?.skipUntil > performance.now()) continue;
-      if (rec?.skipUntil || (rec?.staged && near && stageFile)) {
+      if (rec?.skipUntil || (rec?.staged && near && stageFile && pending < slots)) {
         discard(n);
         rec = null;
       }
@@ -1095,12 +1144,18 @@ export function openReader({
   function go(n, instant = false, wheel = false) {
     if (!wheel) resetGesture();
     entrance?.cancel();
+    barMotion?.cancel();
     const next = clamp(Math.round(n), 1, pages);
     const now = performance.now();
     direction = 0;
-    if (!strip() && spread(page, pages, opt)[0] !== spread(next, pages, opt)[0]) {
-      // 再次翻页时优先跟手；拖轨和合包刻度也不能排队播放中间动画。
-      if (!instant && now - lastTurn > 135) direction = Math.sign(next - page);
+    const from = spread(page, pages, opt),
+      to = spread(next, pages, opt);
+    const adjacent = from.at(-1) + 1 === to[0] || to.at(-1) + 1 === from[0];
+    if (!strip() && !instant && adjacent) bridgeTurn(to);
+    else clearBridge();
+    if (!strip() && from[0] !== to[0]) {
+      // 两个动画周期内又翻页，视作连续输入；拖轨和合包同样直接换图。
+      if (!instant && now - lastTurn > turnDuration * 2) direction = Math.sign(next - page);
       lastTurn = now;
     }
     page = next;
@@ -1146,12 +1201,33 @@ export function openReader({
       }
     }
   }
-  function hiding(state) {
+  function hiding(state, sync = true) {
+    if (sync && setBars && state !== quiet()) return setBars(state);
     popup();
     rail.clearPeek();
+    // 用同一张已显示书页作参照。先记录动画中途的实际位置，再一次性排好
+    // 最终画布，只合成位移和等比缩放，避免每帧重排、解码或拉伸文字。
+    const resize = width && state !== quiet();
+    const a = resize && anchor(width / 2, 0);
+    const ref = resize && !reduced() && cache.get(page)?.drawn && cache.get(page).node;
+    const before = ref && ref.getBoundingClientRect();
+    barMotion?.cancel();
     // 位移动画还在播放时也不可让 Tab 落在离屏按钮上。F / Tab 仍由画布接管。
     find('.er-top').inert = find('.er-bottom').inert = state;
     view.classList.toggle('er-quiet', state);
+    if (resize) arrange(a);
+    if (before && ref.isConnected) {
+      const box = screen.getBoundingClientRect(), after = ref.getBoundingClientRect();
+      const k = before.width / after.width;
+      const x = before.left - box.left - (after.left - box.left) * k;
+      const y = before.top - box.top - (after.top - box.top) * k;
+      if (Number.isFinite(k) && (x || y || k !== 1)) {
+        barMotion = screen.animate(
+          [{ transform: `translate(${x}px, ${y}px) scale(${k})` }, { transform: 'none' }],
+          { duration: state ? 170 : 185, easing: getComputedStyle(view).getPropertyValue('--er-ease') }
+        );
+      }
+    }
     focus();
   }
 
@@ -1256,7 +1332,7 @@ export function openReader({
   for (const [id] of papers) actions[id] = () => change({ paper: id });
   on(view, 'click', (e) => {
     const btn = e.target.closest('button');
-    if (!btn) return;
+    if (!btn || btn === fullscreen) return;
     if (btn.dataset.jump) {
       popup();
       go(Number(btn.dataset.jump));
@@ -1328,9 +1404,14 @@ export function openReader({
       });
     } else turn(sign);
   }
-  on(view, 'keydown', (e) => {
+  // 点击栏间空白、收起面板、移除缩略图都会让焦点回到 body。只在本次
+  // 阅读期间监听文档，关书时随 lifetime 注销，不用反复抢回 WebView 焦点。
+  on(document, 'keydown', (e) => {
+    if (!active() || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (!view.contains(e.target) && e.target !== document.body && e.target !== document.documentElement)
+      return;
     if (e.key === 'Control') resetGesture();
-    if (e.altKey || e.metaKey || e.isComposing) return;
+    if (e.altKey || e.metaKey || e.isComposing || e.target.isContentEditable) return;
     if (!['a', 'f', 'f10'].includes(e.key.toLowerCase())) setAuto(false);
     if (e.target === field) {
       if (e.key === 'Escape') field.value = String(page);
@@ -1351,8 +1432,11 @@ export function openReader({
       return;
     }
     if (e.key === 'Tab' && quiet()) hiding(false);
-    if (e.target.closest('input, button') || (e.ctrlKey && !['+', '=', '-', '0', '1', '2'].includes(e.key)))
-      return;
+    // 方向键在普通按钮上没有默认动作；空格和回车仍用于激活按钮。
+    // 编辑页码、调滑块或使用组合键时，不把控件操作误判成翻页。
+    if (e.target.closest('input, textarea, select')) return;
+    if (e.target.closest('button') && !['ArrowLeft', 'ArrowRight', 'f', 'F'].includes(e.key)) return;
+    if (e.ctrlKey && !['+', '=', '-', '0', '1', '2'].includes(e.key)) return;
     if (e.repeat && ['a', 'b', 'f', 't', '?'].includes(e.key.toLowerCase())) return;
     const keys = {
       arrowright: () => flip(1),
@@ -1585,29 +1669,22 @@ export function openReader({
   }
   on(window, 'asako:active', activity);
   on(document, 'visibilitychange', activity);
-  const host = window.chrome?.webview;
-  function context({ data }) {
-    if (data.type !== 'context' || typeof data.immersive !== 'boolean' || data.immersive === immersive)
-      return;
-    immersive = data.immersive;
-    hiding(immersive);
-  }
-  host?.addEventListener('message', context);
+  on(root, 'bars', ({ detail }) => hiding(detail, false));
   const observer = new ResizeObserver(() => {
     if (screen.clientWidth === width && screen.clientHeight === height) return;
     scheduleLayout();
   });
   apply();
-  hiding(immersive);
+  hiding(collapsed ?? !!opt.immersive, false);
   arrange();
   observer.observe(screen);
   return () => {
     lifetime.abort();
     ++epoch;
     entrance?.cancel();
+    clearBridge();
     brake();
     rail.destroy();
-    host?.removeEventListener('message', context);
     observer.disconnect();
     cancelAnimationFrame(frame);
     cancelAnimationFrame(zoomFrame);

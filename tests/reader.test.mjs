@@ -213,6 +213,35 @@ test('封面、双页、右翻、页码、书签和原生交接使用同一真�
   assert.equal(await p.evaluate(() => calls.urls), 0)
 })
 
+test('点空白、按钮和重新开书后方向键仍翻一页，输入框、滑块和模态框保留按键', async t => {
+  const p = await boot(t)
+  await showing(p, 1)
+  await p.click('.er-title')
+  await p.keyboard.press('ArrowRight')
+  await showing(p, 2)
+  await call(p, 'settings')
+  await call(p, 'light')
+  await p.keyboard.press('ArrowLeft')
+  await showing(p, 1)
+  await p.focus('[data-r="brightness"]')
+  await p.keyboard.press('ArrowRight')
+  await p.click('.er-number input')
+  await p.keyboard.press('ArrowRight')
+  assert.equal(await p.locator('.er-number input').inputValue(), '1')
+  await p.evaluate(() => {
+    const dialog = document.body.appendChild(document.createElement('dialog'))
+    dialog.showModal()
+  })
+  await p.keyboard.press('ArrowRight')
+  assert.equal(await p.evaluate(() => calls.pages.at(-1)), 1)
+  await p.evaluate(() => { document.querySelector('dialog').remove(); reopen() })
+  await showing(p, 1)
+  const count = await p.evaluate(() => calls.pages.length)
+  await p.keyboard.press('ArrowRight')
+  await showing(p, 2)
+  assert.deepEqual(await p.evaluate(n => calls.pages.slice(n), count), [2])
+})
+
 test('条漫万页直达、当前页锚点、受限解码与键盘缩放', async t => {
   const p = await boot(t,{start:6500,pages:10000,settings:{layout:'strip', preload:0}})
   await showing(p,6500)
@@ -256,6 +285,38 @@ test('请求中断、错误提示纯文本与手动重试', async t => {
   assert.equal(await p.locator('.er-bar').first().isVisible(), false)
   await p.touchscreen.tap(520,355)
   assert.equal(await p.locator('.er-bar').first().isVisible(), true)
+})
+
+test('收起工具栏时书页跟随缩放，反向切换不中断阅读，不重复加载', async t => {
+  const p = await boot(t, {settings:{preload:0}})
+  await showing(p, 1)
+  const img = p.locator('.er-page img')
+  const first = await img.boundingBox()
+  const motion = await p.evaluate(() => {
+    const screen = document.querySelector('.er-screen')
+    document.querySelector('[data-r=focus]').click()
+    const [a] = screen.getAnimations()
+    a.pause()
+    a.currentTime = 0
+    const start = screen.querySelector('img').getBoundingClientRect().height
+    a.currentTime = 80
+    const mid = screen.querySelector('img').getBoundingClientRect().height
+    screen.dispatchEvent(new KeyboardEvent('keydown', {key:'f', bubbles:true}))
+    const [b] = screen.getAnimations()
+    b.pause()
+    b.currentTime = 0
+    const back = screen.querySelector('img').getBoundingClientRect().height
+    b.finish()
+    return {start, mid, back}
+  })
+  assert.ok(Math.abs(motion.start - first.height) < 1)
+  assert.ok(motion.mid > motion.start)
+  assert.ok(Math.abs(motion.back - motion.mid) < 1)
+  assert.deepEqual(await img.boundingBox(), first)
+  await p.emulateMedia({reducedMotion:'reduce'})
+  await p.keyboard.press('f')
+  assert.equal(await p.locator('.er-screen').evaluate(el => el.getAnimations().length), 0)
+  assert.equal(await p.evaluate(() => calls.loads.length), 1)
 })
 
 test('宽度适配时提示在视口内；拖动进度不请求沿途的页面', async t => {
@@ -317,7 +378,7 @@ test('主动开启的自动模式在翻页失败时停下，亮度随设置保�
   assert.deepEqual(await p.evaluate(() => calls.pages), [1,2])
 })
 
-test('普通滚轮高速连续翻页、合包与换向，立刻清空上一帧并显示目标页码', async t => {
+test('普通滚轮高速连续翻页、合包与换向，页码跟手、同帧只请求最后一页', async t => {
   const p = await boot(t, {pages:100,slow:7,settings:{preload:0}})
   await showing(p,1)
   await p.evaluate(() => {
@@ -327,6 +388,8 @@ test('普通滚轮高速连续翻页、合包与换向，立刻清空上一帧�
   assert.deepEqual(await p.evaluate(() => calls.pages), [1,2,3,4,3,4,7])
   assert.equal(await p.locator('.er-viewport img').count(), 0)
   assert.equal(await p.locator('.er-page-num').innerText(), '7')
+  await p.waitForFunction(() => !!window.report)
+  assert.deepEqual(await p.evaluate(() => calls.loads.map(c => c.n)), [1,7])
   await p.evaluate(() => report({received:1048576, total:0, speed:524288}))
   assert.match(await p.locator('.er-loading small').textContent(), /1\.00 MB.*512\.0 KB\/s/)
   assert.equal(await p.locator('.er-loading strong').textContent(), '')
@@ -345,6 +408,57 @@ test('普通滚轮高速连续翻页、合包与换向，立刻清空上一帧�
   await p.mouse.wheel(0,120)
   await showing(p,10)
   await showing(p,11)
+})
+
+test('连续翻页短暂借用上一帧，不闪底色、不挡交互，慢图到期让位给目标页码', async t => {
+  const p = await boot(t, {slow:3, settings:{preload:0, fit:'width'}})
+  await showing(p,1)
+  const state = await p.evaluate(() => {
+    const screen = document.querySelector('.er-screen')
+    screen.scrollTop = 180
+    const image = screen.querySelector('img')
+    const top = image.getBoundingClientRect().top
+    const next = () => screen.dispatchEvent(new WheelEvent('wheel',{deltaY:120, cancelable:true}))
+    next()
+    const frame = document.querySelector('.er-bridge')
+    next()
+    return [
+      frame.querySelector('img') === image,
+      image.getBoundingClientRect().top === top,
+      document.querySelector('.er-bridge') === frame,
+      getComputedStyle(frame).pointerEvents,
+      frame.getAttribute('aria-hidden'),
+      document.querySelector('.er-track').value,
+      calls.pages,
+    ]
+  })
+  assert.deepEqual(state,[true,true,true,'none','true','3',[1,2,3]])
+  await p.locator('.er-bridge').waitFor({state:'detached'})
+  await p.waitForSelector('.er-loading[data-phase="receiving"]')
+  assert.equal(await p.locator('.er-page-num').innerText(),'3')
+  assert.deepEqual(await p.evaluate(() => calls.loads.map(c => c.n)),[1,3])
+  await p.evaluate(() => finishLoading())
+  await showing(p,3)
+  assert.equal(await p.locator('.er-stage').evaluate(el => el.getAnimations().length),0)
+})
+
+test('双页快翻折返不重复解码，关闭时撤销未出帧的请求并释放图片', async t => {
+  const p = await boot(t,{settings:{layout:'double',soloCover:false,preload:0}})
+  await showing(p,1)
+  await showing(p,2)
+  const result = await p.evaluate(async () => {
+    const images = [...document.querySelectorAll('.er-stage img')]
+    const click = id => document.querySelector('[data-r="'+id+'"]').click()
+    click('next')
+    const both = images.every(img => img.closest('.er-bridge'))
+    click('prev')
+    const restored = images.every(img => img.closest('.er-stage'))
+    click('next')
+    stopReading()
+    await new Promise(requestAnimationFrame)
+    return [both,restored,calls.loads.map(r => r.n),calls.decodes.length,calls.urls]
+  })
+  assert.deepEqual(result,[true,true,[1,2],2,0])
 })
 
 test('缩略图预览按真实轨道落点显示，万页底栏虚拟化、跟随与关闭回收', async t => {
@@ -454,7 +568,7 @@ test('本地化的超时、重试、加载进度和自动翻屏提示只替换�
     await call(p,'retry')
     await showing(p,1)
     await p.keyboard.press('ArrowRight')
-    await p.waitForSelector('.er-loading')
+    await p.waitForSelector('.er-loading[data-phase="receiving"]')
     assert.equal(await p.locator('.er-loading div').textContent(),lang==='en'?'Loading page 2':'2 ページ目を読み込み中')
     await p.evaluate(()=>report({received:2097152,total:0,speed:524288}))
     const desc = await p.locator('.er-loading small').textContent()
@@ -806,6 +920,25 @@ test('两级预读：仅紧邻组预解码，远页原地晋升可唤醒，stage
   )
 })
 
+test('翻到热图后立刻读取已落盘的下一页，新网络预读仍等待停留期', async t => {
+  const p = await boot(t, {pages:12, settings:{preload:5}, staging:true})
+  await p.waitForFunction(() => calls.staged.length === 4 && calls.decodes.length === 2)
+  await p.evaluate(() => {
+    // 暂停下一次预读计时，无需假设测试机能在 160ms 内完成解码和断言。
+    const timer = window.setTimeout
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms === 160) window.resumePrefetch = fn
+      else return timer(fn, ms, ...args)
+    }
+    document.querySelector('[data-r="next"]').click()
+  })
+  await p.waitForFunction(() => calls.decodes.length === 3)
+  assert.deepEqual(await p.evaluate(() => [calls.loads.map(c=>c.n),calls.staged.map(s=>s[0])]),
+    [[1,2,3],[3,4,5,6]])
+  await p.evaluate(() => resumePrefetch())
+  await p.waitForFunction(() => calls.staged.some(([n]) => n === 7))
+})
+
 test('紧邻在途预读原地提级不重复 load；配额错误暂停后续预读', async t => {
   const p = await boot(t, { settings: { preload: 2 }, slow: 2, limited: 3 })
   await p.waitForFunction(() => window.rank?.() === 3)
@@ -854,7 +987,7 @@ test('普通翻页 110ms 且 RTL 镜像；连续快翻可打断，减动效不�
     Element.prototype.animate = function (frames, options) {
       const animation = real.call(this, frames, options)
       if (this.matches('.er-stage')) {
-        transitions.push([frames[0].transform, options.duration])
+        transitions.push([frames[0].transform, options.duration, frames[0].opacity ?? 1])
         window.lastAnimation = animation
         // 在动画创建的同一时刻再次翻页，避免依赖机器是否能在 110ms 内完成一次跨进程操作。
         if (transitions.length === 1)
@@ -870,7 +1003,7 @@ test('普通翻页 110ms 且 RTL 镜像；连续快翻可打断，减动效不�
   await p.keyboard.press('ArrowLeft')
   await showing(p, 4)
   assert.deepEqual(await p.evaluate(() => [transitions, lastAnimation.playState]), [
-    [['translateX(-6px)', 110]],
+    [['translateX(-6px)', 110, 1]],
     'idle',
   ])
   await p.emulateMedia({ reducedMotion: 'reduce' })

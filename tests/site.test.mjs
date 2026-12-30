@@ -53,6 +53,8 @@ test('新收藏默认选中第一组，不应误显示已收藏', async () => {
   assert.equal(add.favcat,null);
   const edit=await site(popup+'<input name=favcat value=favdel>').favoriteInfo(ref);
   assert.equal(edit.favcat,0);
+  const partial = site(popup.replace('checked', '') + '<input name=favcat value=favdel>');
+  await assert.rejects(partial.favoriteInfo(ref), /无法读取收藏夹/);
 });
 test('补全元数据校验 gid 和令牌，站点乱序、缺项时不串书', async () => {
   const second={gid:43,token:'deadbeef00'};

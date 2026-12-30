@@ -318,7 +318,7 @@ fn forum_body(member, cookie, proxy) {
     for hop in 0..3 {
         let r = https_request(with_proxy(#{
             url: target,
-            headers: #{ "User-Agent": "ASV-Hentai/1.6.5", Cookie: cookie }
+            headers: #{ "User-Agent": "ASV-Hentai/1.7.0", Cookie: cookie }
         }, proxy));
         if r.status == 429 { check_status(r.status); }
         if challenged(r) { throw "论坛要求 Cloudflare 验证，插件无法读取昵称。"; }
@@ -390,7 +390,7 @@ fn credentials(c, host) {
 }
 
 fn request_options(url, host, net) {
-    let headers = #{ "User-Agent": "ASV-Hentai/1.6.5" };
+    let headers = #{ "User-Agent": "ASV-Hentai/1.7.0" };
     let cookie = credentials(net.cookies, host);
     if cookie != "" { headers.Cookie = cookie; }
     with_proxy(#{ url: url, headers: headers }, net.proxy)

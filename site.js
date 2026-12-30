@@ -563,6 +563,9 @@ export class Site {
     const checked = radios.find((input) => input.checked);
     const add = root.querySelector('[name=apply][value="Add to Favorites" i]');
     const remove = root.querySelector('input[name=favcat][value=favdel]');
+    // “移除”说明站点已有收藏。若返回的表单不完整，宁可让用户重新读取，
+    // 也不能猜成未收藏并由一键收藏把旧位置覆盖为 0 号夹。
+    if (remove && !checked) throw new Error('无法读取收藏夹，请先登录');
     return {
       favNames: rows.map((row) => text(row.querySelector('div:nth-child(5)') || row.lastElementChild)),
       note: root.querySelector('textarea[name=favnote], #galpop textarea')?.value || '',

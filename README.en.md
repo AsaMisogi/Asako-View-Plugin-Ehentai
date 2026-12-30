@@ -25,8 +25,13 @@ Use the wheel to turn pages in single-page or two-page mode, or scroll continuou
 ![A two-page spread with the thumbnail strip open and a preview of page 31](docs/images/reader-en.png)
 
 - Press `1`, `2` or `3` for single pages, spreads or vertical scrolling. Press `T` to show the thumbnail strip and scroll over it to find a page.
-- `B` adds a bookmark, `G` jumps to a page, `Ctrl + wheel` zooms, `F` hides the controls and `Backspace` goes back.
+- `←` / `→` turn pages, even after clicking a button or empty space. In a page field or slider, the arrows still edit that control. Fast turns skip intermediate requests in the same frame and briefly hold the last image to reduce flicker.
+- `B` adds a bookmark, `G` jumps to a page, `Ctrl + wheel` zooms and `Backspace` goes back.
+- **Toolbars:** Press `F` or click the center of the page. In the library, use the arrow at the top right. On supported hosts, the native button and `F11` toggle the same controls for this tab only.
+- **Borderless fullscreen:** In a single pane, click the fullscreen icon at the top right or press `Shift+F`. The library, search, details and reader fill the display without the window title, native tabs or sidebars. Press `Esc` to exit or move to the top-right corner to find the exit button when the toolbar is hidden. Use `Alt+Tab` to switch apps. Switching Asako tabs exits fullscreen.
 - **Open in Asako** uses the built-in viewer. It can load online pages on demand or open a completed download directly. To resume an offline gallery in the plugin, go to **Downloads → Read**.
+
+> Fullscreen and native toolbar sync require an Asako View build with `view_controls`. If the fullscreen icon is absent, use `F` for plugin toolbars or `F10` for the existing in-window borderless view. Native tooltip placement requires a host update.
 
 ## Sign in and manage favorites
 
@@ -34,7 +39,11 @@ At the bottom left, choose **Sign in → Web sign-in → Open sign-in window**. 
 
 ![Web sign-in dialog](docs/images/login-en.png)
 
-Click **Favorite** to choose a folder on the site and add a note. Click **Favorited** to edit or remove it. **Date added** comes from the site; **Last read** comes from this device. Ascending and descending order apply to the galleries loaded so far. Scroll down to load more.
+- **Left-click Favorite** to save a new gallery to online folder 0. Existing favorites stay where they are.
+- **Right-click Favorite** to check one or more folders and add a note. Click **Favorited** or the folder name to edit or remove it. `+2` means two additional local folders.
+- **The site stores one folder per gallery.** The first folder you check syncs online. Additional folders are local to this site and account. Click **Local** to make that folder the online one. To move a gallery, uncheck its old folder. Local entries appear first in the corresponding folder; searches only cover online entries. Removing a favorite in the plugin clears its local folders too.
+
+**Date added** comes from the site; **Last read** comes from this device. Ascending and descending order apply to the galleries loaded so far. Scroll down to load more.
 
 <details>
 <summary>See favorite folders and sorting</summary>

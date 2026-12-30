@@ -178,6 +178,7 @@
 .er-screen {
   position: absolute;
   inset: 0;
+  transform-origin: top left;
   outline: 0;
   overflow: auto;
   overflow-anchor: none;
@@ -200,6 +201,15 @@
 .er-stage {
   position: relative;
   overflow: clip;
+}
+/* 解码防闪层在滚动区外，只显示上一帧，不拦截下一次点按、拖动或滚轮。 */
+.er-bridge {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: clip;
+  pointer-events: none;
+  background: var(--er-bg);
 }
 .er-page {
   position: absolute;
@@ -743,7 +753,7 @@
   }
 }
 
-@media (max-width: 795px) {
+@media (max-width: 850px) {
   .er-reader [data-r='native'] span {
     display: none;
   }
@@ -775,12 +785,12 @@
     visibility: hidden;
   }
 }
-@media (max-width: 460px) {
+@media (max-width: 500px) {
   /* 紧凑模式下保留各按钮的完整标题和无障碍标签，只把排版名称换成图标。 */
-  .er-reader:not(:lang(zh)) .er-top .er-segment span {
+  .er-reader .er-top .er-segment span {
     display: none;
   }
-  .er-reader:not(:lang(zh)) .er-top .er-segment svg {
+  .er-reader .er-top .er-segment svg {
     display: block;
   }
 }

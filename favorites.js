@@ -1,4 +1,4 @@
-import { api, get, put, record, invalidateCatalog, supportsFavoriteSession } from './library.js';
+import { api, get, put, record, keyOf, summary, invalidateCatalog, supportsFavoriteSession } from './library.js';
 import { h, btn, select, modal, dismiss, attempt, errorText } from './ui.js';
 import { translator, htmlLocale } from './i18n.js';
 
@@ -36,6 +36,18 @@ const t = translator({
   ],
   全部收藏夹: ['All folders', 'すべてのフォルダー'],
   '收藏夹 {0}': ['Folder {0}', 'フォルダー {0}'],
+  收藏夹: ['Folders', 'フォルダー'],
+  云端: ['Online', 'クラウド'],
+  本机: ['Local', '本機'],
+  '将「{0}」设为云端收藏夹': ['Use “{0}” online', '「{0}」をクラウドに設定'],
+  '先选一个云端收藏夹，之后勾选的分组只保存在本机。': [
+    'The first folder syncs online. Additional folders are saved only on this device.',
+    '最初のフォルダーはサイトに、追加のフォルダーはこの端末だけに保存します。',
+  ],
+  '「{0}」同步到云端，其余分组只保存在本机。': [
+    '“{0}” syncs online. Other folders are saved only on this device.',
+    '「{0}」はサイトに、他のフォルダーはこの端末だけに保存します。',
+  ],
   云端收藏夹: ['Favorites folder', 'お気に入りフォルダー'],
   云端收藏排序: ['Sort favorites', 'お気に入りの並べ替え'],
   '正在获取{0}顺序…': ['Sorting by “{0}”…', '「{0}」順で読み込み中…'],
@@ -69,6 +81,89 @@ const names = { favorited: '收藏日期', seen: '阅读日期', posted: '发布
 const batchSize = 5,
   maxPages = 20;
 const preference = (site) => 'favoriteSort.' + site;
+
+// 站点每本书只有一个 favcat；向同一本书连续 POST 会搬家，不会新增副本。
+// 只有主动多选才落盘。每本独立存储，避免两个标签同时保存不同书时相互覆盖。
+// 不复制云端分组、备注或临时签名链接，也不能把本机记录当成云端已收藏的凭据。
+const extraKey = (member, b) => 'favoriteExtra.' + member + '.' + keyOf(b);
+export function extraFolders(member, b) {
+  return get(extraKey(member, b))?.folders?.filter((i) => i !== b.favcat) || [];
+}
+export function saveExtraFolders(member, b, folders) {
+  const key = extraKey(member, b);
+  if (!folders.length) return put(key, null);
+  const item = summary(b);
+  if (/[?#]/.test(item.cover)) delete item.cover;
+  put(key, { item, folders });
+}
+
+// 只在打开具体收藏夹时补入本机项；全部收藏已有云端原件。带查询的结果仍由网站
+// 判断（含备注、评论等非本机字段）。绝不把本机项拼进站点游标、总数或排序缓存。
+export function extraFavorites(member, { site, favcat, query, data }) {
+  if (!member || !/^\d$/.test(favcat) || query) return [];
+  const namespace = 'shiori.1.';
+  const prefix = namespace + 'favoriteExtra.' + member + '.' + site + '-';
+  const known = new Set(data.items.map((b) => b.gid));
+  const result = [];
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(prefix)) continue;
+    const row = get(key.slice(namespace.length));
+    if (row?.folders?.includes(+favcat) && !known.has(row.item.gid)) {
+      result.push({ ...row.item, localFavorite: true });
+      known.add(row.item.gid);
+    }
+  }
+  return result;
+}
+
+// 勾选顺序决定云端位置；取消主分组时，首个仍勾选的分组接替。也可点「本机」
+// 直接互换主次。更新原节点，避免连续勾选或用空格操作时丢焦点。
+export function folderPicker(info, extras, save) {
+  const selected = new Set(info.favcat == null ? extras : [info.favcat, ...extras]);
+  const grid = h('div', 'folder-grid');
+  grid.setAttribute('role', 'group');
+  grid.setAttribute('aria-label', t('收藏夹'));
+  const hint = h('p', 'muted folder-hint');
+  hint.setAttribute('aria-live', 'polite');
+  const choices = Array.from({ length: 10 }, (_, i) => {
+    const name = info.favNames[i] || t('收藏夹 {0}', i);
+    const box = h('input');
+    box.type = 'checkbox';
+    box.value = String(i);
+    box.checked = selected.has(i);
+    box.onchange = () => {
+      if (box.checked) selected.add(i);
+      else selected.delete(i);
+      reflect();
+    };
+    const label = h('label', 'check', box, h('span', 'ellipsis', name));
+    label.title = name;
+    const promote = btn(t('本机'), null, () => {
+      const rest = [...selected];
+      selected.clear();
+      selected.add(i);
+      rest.forEach((cat) => selected.add(cat));
+      reflect();
+      box.focus({ preventScroll: true });
+    }, 'folder-promote', t('将「{0}」设为云端收藏夹', name));
+    const primary = h('strong', 'folder-primary', t('云端'));
+    grid.append(h('div', 'folder-choice', label, primary, promote));
+    return { name, primary, promote };
+  });
+  function reflect() {
+    const [cloud] = selected;
+    save.disabled = cloud == null;
+    hint.textContent = cloud == null
+      ? t('先选一个云端收藏夹，之后勾选的分组只保存在本机。')
+      : t('「{0}」同步到云端，其余分组只保存在本机。', choices[cloud].name);
+    choices.forEach(({ primary, promote }, i) => {
+      primary.hidden = i !== cloud;
+      promote.hidden = i === cloud || !selected.has(i);
+    });
+  }
+  reflect();
+  return { content: h('div', 'stack', hint, grid), value: () => [...selected] };
+}
 
 // 只有明确标注 Favorited Time 的站点顺序才能用于按收藏时间排序。
 // 站外改了排序或换了账号，不自动写回旧设置。
